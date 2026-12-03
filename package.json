@@ -1,7 +1,7 @@
 {
   "name": "open-api-kundenbeziehung",
-  "version": "2.0.0",
-  "description": "Customer relationship (Kundenbeziehung) OpenAPI specification (multi-file source, bundled with Redocly).",
+  "version": "3.0.0",
+  "description": "Customer relationship (Kundenbeziehung) OpenAPI specification for sharing customer data between institutions (multi-file source, bundled with Redocly).",
   "private": true,
   "scripts": {
     "bundle": "redocly bundle --config redocly.yaml onboarding -o onboardingAPI.yaml && python3 tools/autoformat.py onboardingAPI.yaml",

@@ -4,20 +4,32 @@ headers:
   X-Correlation-ID:
     $ref: ../headers/X-Correlation-ID.yaml
 description: |
-  Forbidden - A valid OAuth token was received, but access was denied. (Depending on the security requirements, providers can return 404
-  instead)
+  Forbidden - The data recipient is authenticated, but the data provider does not release the requested data. The problem types are the same
+  for every authorization profile, so that a data recipient can handle them without knowing the mechanism of the data provider.
 
   Examples:
-  - InsufficientPrivileges:
-  type: /problems/INSUFFICIENT_PRIVILEGES
-  title: No privileges for the requested operation
-  detail: The token does not grant the scope required for this operation
+  - RecipientNotAccepted:
+  type: /problems/RECIPIENT_NOT_ACCEPTED
+  title: The data recipient is not accepted
+  detail: The data provider has no trust relationship with the data recipient
   instance: path/to/corresponding/resource
 
-  - ExpiredToken:
-  type: /problems/EXPIRED_TOKEN
-  title: The OAuth token is expired
-  detail: The token is no longer valid
+  - AuthorizationExpired:
+  type: /problems/AUTHORIZATION_EXPIRED
+  title: The authorization of the customer has expired
+  detail: The authorization expired on 2026-12-31T23:59:59Z
+  instance: path/to/corresponding/resource
+
+  - AuthorizationRevoked:
+  type: /problems/AUTHORIZATION_REVOKED
+  title: The authorization of the customer has been revoked
+  detail: The customer revoked the authorization at the data provider
+  instance: path/to/corresponding/resource
+
+  - DataCategoryNotAuthorized:
+  type: /problems/DATA_CATEGORY_NOT_AUTHORIZED
+  title: The authorization does not cover the requested data
+  detail: The authorization does not cover the data category financialProfile
   instance: path/to/corresponding/resource
 content:
   application/problem+json:

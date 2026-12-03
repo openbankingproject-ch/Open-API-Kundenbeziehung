@@ -1,0 +1,13 @@
+title: Purpose
+description: |
+  Purpose for which the data recipient processes the data. The purpose is part of the authorization of the customer and limits the use of the
+  data by the data recipient.
+type: string
+enum:
+  - account_opening
+  - loan_application
+  - mortgage_application
+  - investment_services
+  - insurance_application
+examples:
+  - account_opening

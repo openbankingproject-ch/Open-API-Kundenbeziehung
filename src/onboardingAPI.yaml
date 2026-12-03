@@ -1,199 +1,149 @@
 openapi: 3.1.0
 info:
   title: Customer Relationship API
-  version: 2.0.0
+  version: 3.0.0
   description: |
-    API for establishing a customer relationship (Kundenbeziehung) with a financial institution, from the consent of the customer through to
-    an opened account.
+    API for sharing the verified data of a customer between financial institutions, so that a customer who already has a relationship with
+    one institution does not have to enter and verify the same data again when opening a relationship with another one (account opening,
+    loan, mortgage, investment services, insurance).
 
-    The API is resource-oriented: consents, customers, KYC data, contracts, signatures and accounts are independent resources. The API does
-    not prescribe an order of operations. The reference process, i.e. the order in which a client collects data and calls the operations of
-    this API, is implemented by the clients and documented separately.
+    Roles:
+    - Data provider: the institution that already has a relationship with the customer and serves the data of the customer (institution A).
+    - Data recipient: the institution with which the customer wants to open a relationship and which calls this API at the data provider
+    (institution B).
 
-    Regardless of the order chosen by a client, the provider enforces the regulatory invariants. A request that would violate an invariant
-    is rejected with 422 Unprocessable Content, and the problem type names the violated invariant:
-    - CONSENT_MISSING: personal data is only stored under an active consent that covers its data category.
-    - PRECONDITION_NOT_MET: a resource the operation depends on is missing or not in the required state, e.g. a signed contract that was not
-    accepted, or an account for a customer whose background check is not approved.
+    Every participating institution hosts this API for its own customers and acts as data recipient towards all other participants. The API
+    is read-only: how the data recipient continues its own onboarding (own AML screening, contracts, account opening) is internal to the data
+    recipient and not part of this specification.
 
-    The invariants enforced by an operation are listed in its description.
+    Typical flow:
+    1. The data recipient reads the public provider metadata (GET /provider-metadata) and learns which authorization profiles the data provider
+    supports.
+    2. The customer gives an authorization at the data provider, following one of these authorization profiles.
+    3. The data recipient lists the customers covered by the authorization (GET /customers) and receives the customerId and the authorization
+    context.
+    4. The data recipient retrieves the dossier (GET /customers/{customerId}/dossier) or single data categories, and the copy of the
+    identification document if needed.
+
+    Consent and security are implementation details. This specification defines what an authorization must guarantee and how its effect is
+    observable, but not the mechanism by which it is obtained, represented or presented. The mechanism is defined by authorization profiles of
+    the data provider (see externalDocs). Every authorization profile MUST guarantee that:
+    - R1: the data provider authenticates the data recipient.
+    - R2: the data provider releases data only under an authorization that the customer gave to the data provider, bound to one data recipient,
+    one purpose, a set of data categories and a period of validity. Every authorization covers the data category identity.
+    - R3: the data provider authenticates the customer with strong authentication when the customer gives the authorization.
+    - R4: the authorization expires and the customer can revoke it at the data provider at any time.
+    - R5: the data provider records every release of data (data recipient, customer, data categories, purpose, time).
+    - R6: all communication is confidential and integrity protected.
+    - R7: the data provider does not reveal whether a customer relationship exists unless an authorization covers it.
+
+    How this is reflected in this specification:
+    - The security scheme CustomerAuthorization is a placeholder for the mechanism of the authorization profile. Each operation names, as roles
+    of its security requirement, the data categories the authorization must cover.
+    - The outcome is the same for every mechanism: 401 for missing credentials of the data recipient, 403 with the problem types
+    RECIPIENT_NOT_ACCEPTED, AUTHORIZATION_EXPIRED, AUTHORIZATION_REVOKED and DATA_CATEGORY_NOT_AUTHORIZED, and 404 for customers not covered
+    by the authorization.
+    - The authorization context (data recipient, purpose, data categories, validity and an opaque reference) is returned to the data recipient
+    as evidence of the origin of the data.
+    - The provider metadata lists the supported authorization profiles. A profile is published as an OpenAPI Overlay that replaces the
+    placeholder security scheme with the concrete one.
+  contact:
+    name: Common API
+    email: info@common-api.ch
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+servers:
+  - url: https://{providerHost}/customer-relationship/v3
+    description: API of a data provider. Every participating institution hosts the API under its own host.
+    variables:
+      providerHost:
+        default: api.provider.example
+        description: Host of the data provider.
+externalDocs:
+  description: Authorization profiles, i.e. the requirements every provider-specific consent and security mechanism must fulfil, and examples.
+  url: https://github.com/openbankingproject-ch/Open-API-Kundenbeziehung/blob/main/profiles/README.md
 tags:
-  - name: accounts
-    description: Opening of accounts for a customer and retrieval of the resulting core banking references.
-  - name: audit-events
-    description: Retrieval of the audit trail recorded by the provider for all changes of the resources of a customer.
-  - name: consents
-    description: Consent of the customer for the collection and processing of personal data, the legal basis for all other resources.
-  - name: contracts
-    description: Contract documents, their acceptance by the customer and their electronic signature.
   - name: customers
-    description: Identity, address and contact data of the customer.
+    description: Identity, address and contact data of the customer and the dossier with all data covered by the authorization.
   - name: kyc
-    description: Know-your-customer data, i.e. self declaration, financial profile, identity verification and AML / compliance screening.
+    description: Know-your-customer data, i.e. self declaration, financial profile and identity verification including the document copy.
+  - name: provider-metadata
+    description: Public information about the data provider, the data it can release and the authorization profiles it supports.
 security:
-  - OAuth2: []
+  - CustomerAuthorization: []
 paths:
-  /consents:
-    post:
-      tags:
-        - consents
-      summary: Create a consent
-      description: |
-        Records the consent of the customer for the collection and processing of personal data. A consent is the legal basis for every resource that
-        stores personal data, so it is created before the customer and referenced by it.
-      operationId: createConsent
-      security:
-        - OAuth2:
-            - consents:write
-      parameters:
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Consent.yaml
-      responses:
-        '201':
-          description: Consent created.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Consent.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /consents/{consentId}:
+  /provider-metadata:
     get:
       tags:
-        - consents
-      summary: Get a consent
-      description: Returns a specific consent including its current lifecycle state.
-      operationId: getConsent
-      security:
-        - OAuth2:
-            - consents:read
+        - provider-metadata
+      summary: Get the provider metadata
+      description: |
+        Returns the identity of the data provider, the version of this specification it implements, the data categories and purposes it supports
+        and the authorization profiles a data recipient can use. The operation is public, so that a data recipient can find out how to obtain an
+        authorization before it holds one.
+      operationId: getProviderMetadata
+      security: []
       parameters:
-        - $ref: ./components/parameters/path/consent_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
-          description: The specified consent.
+          description: The metadata of the data provider.
           headers:
             X-Correlation-ID:
               $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
-                $ref: ./components/schemas/Consent.yaml
+                $ref: ./components/schemas/ProviderMetadata.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-    delete:
-      tags:
-        - consents
-      summary: Revoke a consent
-      description: |
-        Revokes the consent. The provider retains the consent for audit purposes, so a subsequent request returns it with status revoked. No
-        personal data can be stored under a revoked consent.
-      operationId: revokeConsent
-      security:
-        - OAuth2:
-            - consents:write
-      parameters:
-        - $ref: ./components/parameters/path/consent_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '204':
-          description: Consent revoked.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '409':
-          $ref: ./components/responses/standard409.yaml
         '500':
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
   /customers:
-    post:
+    get:
       tags:
         - customers
-      summary: Create a customer
+      summary: Get a list of the customers covered by the authorization
       description: |
-        Creates a customer with identity, address and contact data. Invariants: CONSENT_MISSING if the consent of the customer is not active or does
-        not cover the data category identity (and address or contact, if provided).
-      operationId: createCustomer
+        Returns the customer to whom the authorization presented with the request is bound, together with the authorization context. A data
+        recipient calls this operation first to learn the customerId under which the data provider holds the data. The data recipient does not
+        send any personal data to identify the customer: the binding to the customer is established when the customer gives the authorization at
+        the data provider. The list never contains customers that are not covered by the authorization and normally contains exactly one entry.
+      operationId: listCustomers
       security:
-        - OAuth2:
-            - customers:write
+        - CustomerAuthorization:
+            - identity
       parameters:
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Customer.yaml
       responses:
-        '201':
-          description: Customer created.
+        '200':
+          description: The customers covered by the authorization and the authorization context.
           headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
             X-Correlation-ID:
               $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
-                $ref: ./components/schemas/Customer.yaml
+                type: object
+                required:
+                  - authorization
+                  - customers
+                properties:
+                  authorization:
+                    $ref: ./components/schemas/AuthorizationContext.yaml
+                  customers:
+                    type: array
+                    items:
+                      $ref: ./components/schemas/Customer.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
         '401':
           $ref: ./components/responses/standard401.yaml
         '403':
           $ref: ./components/responses/standard403.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
         '500':
           $ref: ./components/responses/standard500.yaml
         '503':
@@ -203,16 +153,16 @@ paths:
       tags:
         - customers
       summary: Get a customer
-      description: Returns the identity, address and contact data of a specific customer.
+      description: |
+        Returns the identity data of the customer and, if the authorization covers the data categories address and contact, the address and contact
+        data. Parts not covered by the authorization are omitted.
       operationId: getCustomer
       security:
-        - OAuth2:
-            - customers:read
+        - CustomerAuthorization:
+            - identity
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
           description: The specified customer.
@@ -235,39 +185,32 @@ paths:
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
-    patch:
+  /customers/{customerId}/dossier:
+    get:
       tags:
         - customers
-      summary: Update a customer
+      summary: Get the dossier of a customer
       description: |
-        Updates the data of a customer with JSON merge patch semantics (RFC 7396): provided properties replace the stored ones, properties set to
-        null are removed, omitted properties remain unchanged. Invariants: CONSENT_MISSING if the consent of the customer is not active or does not
-        cover the data category of each changed property.
-      operationId: updateCustomer
+        Returns all data covered by the authorization in one consistent snapshot: identity, address and contact data, self declaration, financial
+        profile and the most recent identification. Data categories that the authorization covers but for which the data provider holds no data
+        are listed in unavailableDataCategories. The copy of the identification document is not part of the dossier and is retrieved separately.
+      operationId: getCustomerDossier
       security:
-        - OAuth2:
-            - customers:write
+        - CustomerAuthorization:
+            - identity
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/CustomerUpdate.yaml
       responses:
         '200':
-          description: The updated customer.
+          description: The dossier of the customer.
           headers:
             X-Correlation-ID:
               $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
-                $ref: ./components/schemas/Customer.yaml
+                $ref: ./components/schemas/CustomerDossier.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
         '401':
@@ -276,8 +219,6 @@ paths:
           $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
         '500':
           $ref: ./components/responses/standard500.yaml
         '503':
@@ -287,16 +228,16 @@ paths:
       tags:
         - kyc
       summary: Get the self declaration of a customer
-      description: Returns the self declaration of a specific customer.
+      description: |
+        Returns the self declaration of the customer on beneficial ownership, tax residency and source of funds (FATCA / CRS / AML) as held by the
+        data provider.
       operationId: getSelfDeclaration
       security:
-        - OAuth2:
-            - kyc:read
+        - CustomerAuthorization:
+            - selfDeclaration
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
           description: The self declaration of the customer.
@@ -319,68 +260,21 @@ paths:
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
-    put:
-      tags:
-        - kyc
-      summary: Replace the self declaration of a customer
-      description: |
-        Stores the self declaration of the customer on beneficial ownership, tax residency and source of funds (FATCA / CRS / AML). Replaces the
-        stored self declaration as a whole. Invariants: CONSENT_MISSING if the consent of the customer is not active or does not cover the data
-        category selfDeclaration.
-      operationId: updateSelfDeclaration
-      security:
-        - OAuth2:
-            - kyc:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/SelfDeclaration.yaml
-      responses:
-        '200':
-          description: The stored self declaration.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/SelfDeclaration.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
   /customers/{customerId}/financial-profile:
     get:
       tags:
         - kyc
       summary: Get the financial profile of a customer
-      description: Returns the financial profile of a specific customer.
+      description: |
+        Returns assets, income, employment, education and financial knowledge of the customer (MiFID II / KYC extended data) as held by the data
+        provider.
       operationId: getFinancialProfile
       security:
-        - OAuth2:
-            - kyc:read
+        - CustomerAuthorization:
+            - financialProfile
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
           description: The financial profile of the customer.
@@ -403,70 +297,23 @@ paths:
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
-    put:
-      tags:
-        - kyc
-      summary: Replace the financial profile of a customer
-      description: |
-        Stores assets, income, employment, education and financial knowledge of the customer (MiFID II / KYC extended data). Replaces the stored
-        financial profile as a whole. Invariants: CONSENT_MISSING if the consent of the customer is not active or does not cover the data category
-        financialProfile.
-      operationId: updateFinancialProfile
-      security:
-        - OAuth2:
-            - kyc:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/FinancialProfile.yaml
-      responses:
-        '200':
-          description: The stored financial profile.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/FinancialProfile.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
   /customers/{customerId}/identifications:
     get:
       tags:
         - kyc
       summary: Get a list of all identifications of a customer
-      description: Returns all identity verifications of a specific customer, most recent first.
+      description: |
+        Returns all identity verifications of the customer performed by or on behalf of the data provider, most recent first. The data recipient
+        decides under its own regulatory obligations whether it can rely on an identification.
       operationId: listIdentifications
       security:
-        - OAuth2:
-            - kyc:read
+        - CustomerAuthorization:
+            - identification
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/query/cursor.yaml
         - $ref: ./components/parameters/query/limit.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
           description: Paginated list of identifications.
@@ -498,73 +345,20 @@ paths:
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
-    post:
-      tags:
-        - kyc
-      summary: Create an identification
-      description: |
-        Records the result of an identity verification of the customer, including document, biometric and audit data. A customer can have several
-        identifications; the most recent one determines the verification level of the customer. Invariants: CONSENT_MISSING if the consent of the
-        customer does not cover the data category identification; PRECONDITION_NOT_MET if the identity document was expired at the time of
-        verification.
-      operationId: createIdentification
-      security:
-        - OAuth2:
-            - kyc:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Identification.yaml
-      responses:
-        '201':
-          description: Identification created.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Identification.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
   /customers/{customerId}/identifications/{identificationId}:
     get:
       tags:
         - kyc
       summary: Get an identification
-      description: Returns a specific identity verification of a customer.
+      description: Returns a specific identity verification of the customer.
       operationId: getIdentification
       security:
-        - OAuth2:
-            - kyc:read
+        - CustomerAuthorization:
+            - identification
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
         - $ref: ./components/parameters/path/identification_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
           description: The specified identification.
@@ -587,638 +381,33 @@ paths:
           $ref: ./components/responses/standard500.yaml
         '503':
           $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/background-checks:
+  /customers/{customerId}/identifications/{identificationId}/document:
     get:
       tags:
         - kyc
-      summary: Get a list of all background checks of a customer
-      description: Returns all AML and compliance background checks of a specific customer, most recent first.
-      operationId: listBackgroundChecks
-      security:
-        - OAuth2:
-            - kyc:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/query/cursor.yaml
-        - $ref: ./components/parameters/query/limit.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: Paginated list of background checks.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-            X-Next-Cursor:
-              $ref: ./components/headers/X-Next-Cursor.yaml
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - backgroundChecks
-                properties:
-                  backgroundChecks:
-                    type: array
-                    items:
-                      $ref: ./components/schemas/BackgroundCheck.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-    post:
-      tags:
-        - kyc
-      summary: Request a background check
+      summary: Get the copy of the identification document
       description: |
-        Requests AML and compliance screening (sanctions, PEP, crime, credit and adverse media) of the customer based on the data currently stored.
-        The screening runs asynchronously: the background check is returned with complianceStatus pending and can be polled at the returned location
-        until complianceStatus changes. manual_review requires handling by the provider. Invariants: CONSENT_MISSING if the consent of the customer
-        is not active or does not cover the data category backgroundCheck.
-      operationId: createBackgroundCheck
+        Returns the copy of the identity document used for the identification as a PDF, for the documentation obligations of the data recipient.
+        Available only if documentAvailable of the identification is true; otherwise 404 is returned.
+      operationId: getIdentificationDocument
       security:
-        - OAuth2:
-            - kyc:write
+        - CustomerAuthorization:
+            - identificationDocument
       parameters:
         - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/path/identification_id.yaml
         - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '202':
-          description: Background check requested.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/BackgroundCheck.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/background-checks/{backgroundCheckId}:
-    get:
-      tags:
-        - kyc
-      summary: Get a background check
-      description: Returns a specific background check including the check results and the compliance decision.
-      operationId: getBackgroundCheck
-      security:
-        - OAuth2:
-            - kyc:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/path/background_check_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
       responses:
         '200':
-          description: The specified background check.
+          description: The copy of the identity document.
           headers:
             X-Correlation-ID:
               $ref: ./components/headers/X-Correlation-ID.yaml
           content:
-            application/json:
+            application/pdf:
               schema:
-                $ref: ./components/schemas/BackgroundCheck.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/contracts:
-    get:
-      tags:
-        - contracts
-      summary: Get a list of all contracts of a customer
-      description: Returns all contracts of a specific customer and whether the customer accepted them.
-      operationId: listContracts
-      security:
-        - OAuth2:
-            - contracts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/query/cursor.yaml
-        - $ref: ./components/parameters/query/limit.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: Paginated list of contracts.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-            X-Next-Cursor:
-              $ref: ./components/headers/X-Next-Cursor.yaml
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - contracts
-                properties:
-                  contracts:
-                    type: array
-                    items:
-                      $ref: ./components/schemas/Contract.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-    post:
-      tags:
-        - contracts
-      summary: Create a contract
-      description: |
-        Creates a contract document for the customer. The provider determines the applicable version and document. Opening an account requires
-        termsAndConditions, baseContract and a productAgreement for each selected product. Invariants: CONSENT_MISSING if the consent of the
-        customer is not active or does not cover the data category contract.
-      operationId: createContract
-      security:
-        - OAuth2:
-            - contracts:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Contract.yaml
-      responses:
-        '201':
-          description: Contract created.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Contract.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/contracts/{contractId}:
-    get:
-      tags:
-        - contracts
-      summary: Get a contract
-      description: Returns a specific contract of a customer.
-      operationId: getContract
-      security:
-        - OAuth2:
-            - contracts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/path/contract_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: The specified contract.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Contract.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/contracts/{contractId}/acceptance:
-    put:
-      tags:
-        - contracts
-      summary: Accept a contract
-      description: |
-        Records whether the customer accepts the contract. A contract covered by a completed signature can no longer be changed and is rejected with
-        409 Conflict.
-      operationId: updateContractAcceptance
-      security:
-        - OAuth2:
-            - contracts:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/path/contract_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/ContractAcceptance.yaml
-      responses:
-        '200':
-          description: The updated contract.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Contract.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '409':
-          $ref: ./components/responses/standard409.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/signatures:
-    get:
-      tags:
-        - contracts
-      summary: Get a list of all signatures of a customer
-      description: Returns all electronic signatures of a specific customer.
-      operationId: listSignatures
-      security:
-        - OAuth2:
-            - contracts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/query/cursor.yaml
-        - $ref: ./components/parameters/query/limit.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: Paginated list of signatures.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-            X-Next-Cursor:
-              $ref: ./components/headers/X-Next-Cursor.yaml
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - signatures
-                properties:
-                  signatures:
-                    type: array
-                    items:
-                      $ref: ./components/schemas/Signature.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-    post:
-      tags:
-        - contracts
-      summary: Create a signature
-      description: |
-        Records the electronic signature of one or more contracts. The provider validates the signature and determines signatureStatus and
-        legallyBinding. Invariants: CONSENT_MISSING if the consent of the customer does not cover the data category signature; PRECONDITION_NOT_MET
-        if a signed contract does not belong to the customer, is not accepted or its version does not match, if a QES is submitted without a
-        QEAA-level identification of the customer, or if a QES or AES is submitted without completed MFA.
-      operationId: createSignature
-      security:
-        - OAuth2:
-            - contracts:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Signature.yaml
-      responses:
-        '201':
-          description: Signature created.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Signature.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/signatures/{signatureId}:
-    get:
-      tags:
-        - contracts
-      summary: Get a signature
-      description: Returns a specific electronic signature of a customer.
-      operationId: getSignature
-      security:
-        - OAuth2:
-            - contracts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/path/signature_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: The specified signature.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Signature.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/accounts:
-    get:
-      tags:
-        - accounts
-      summary: Get a list of all accounts of a customer
-      description: Returns all accounts opened for a specific customer.
-      operationId: listAccounts
-      security:
-        - OAuth2:
-            - accounts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/query/cursor.yaml
-        - $ref: ./components/parameters/query/limit.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: Paginated list of accounts.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-            X-Next-Cursor:
-              $ref: ./components/headers/X-Next-Cursor.yaml
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - accounts
-                properties:
-                  accounts:
-                    type: array
-                    items:
-                      $ref: ./components/schemas/Account.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-    post:
-      tags:
-        - accounts
-      summary: Open an account
-      description: |
-        Opens an account with the selected products for the customer. Provisioning in the core banking system runs asynchronously: the account is
-        returned with status pending and can be polled at the returned location until it is active or rejected.
-
-        Invariants (PRECONDITION_NOT_MET unless stated otherwise):
-        - The consent of the customer is active and covers the data categories of all resources below (CONSENT_MISSING).
-        - The customer has a self declaration.
-        - The most recent identification of the customer meets the verification level required for the selected products.
-        - The most recent background check of the customer has complianceStatus approved.
-        - The customer has a financial profile if a selected product requires a MiFID II suitability assessment.
-        - signatureId references a completed, legally binding signature of the customer that covers accepted termsAndConditions, baseContract and a
-        productAgreement for each selected product.
-      operationId: createAccount
-      security:
-        - OAuth2:
-            - accounts:write
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/idempotency_key.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Account.yaml
-      responses:
-        '202':
-          description: Account opening requested.
-          headers:
-            Location:
-              $ref: ./components/headers/Location.yaml
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Account.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '422':
-          $ref: ./components/responses/standard422.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/accounts/{accountId}:
-    get:
-      tags:
-        - accounts
-      summary: Get an account
-      description: Returns a specific account including its provisioning status and core banking references.
-      operationId: getAccount
-      security:
-        - OAuth2:
-            - accounts:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/path/account_id.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: The specified account.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Account.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '401':
-          $ref: ./components/responses/standard401.yaml
-        '403':
-          $ref: ./components/responses/standard403.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-        '500':
-          $ref: ./components/responses/standard500.yaml
-        '503':
-          $ref: ./components/responses/standard503.yaml
-  /customers/{customerId}/audit-events:
-    get:
-      tags:
-        - audit-events
-      summary: Get the audit trail of a customer
-      description: Returns the audit events recorded by the provider for all changes of the resources of a specific customer, in chronological order.
-      operationId: listAuditEvents
-      security:
-        - OAuth2:
-            - audit:read
-      parameters:
-        - $ref: ./components/parameters/path/customer_id.yaml
-        - $ref: ./components/parameters/query/cursor.yaml
-        - $ref: ./components/parameters/query/limit.yaml
-        - $ref: ./components/parameters/header/correlation.yaml
-        - $ref: ./components/parameters/header/psu_ip.yaml
-        - $ref: ./components/parameters/header/psu_user_agent.yaml
-      responses:
-        '200':
-          description: Paginated list of audit events.
-          headers:
-            X-Correlation-ID:
-              $ref: ./components/headers/X-Correlation-ID.yaml
-            X-Next-Cursor:
-              $ref: ./components/headers/X-Next-Cursor.yaml
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - auditEvents
-                properties:
-                  auditEvents:
-                    type: array
-                    items:
-                      $ref: ./components/schemas/AuditEvent.yaml
+                type: string
+                format: binary
         '400':
           $ref: ./components/responses/standard400.yaml
         '401':
@@ -1233,22 +422,11 @@ paths:
           $ref: ./components/responses/standard503.yaml
 components:
   securitySchemes:
-    OAuth2:
-      type: oauth2
-      description: OAuth authorization code flow. Further security requirements are defined by the provider.
-      flows:
-        authorizationCode:
-          authorizationUrl: https://onboarding.common-api.ch/oauth/authorize
-          tokenUrl: https://onboarding.common-api.ch/oauth/token
-          scopes:
-            accounts:read: Read the accounts of a customer.
-            accounts:write: Open accounts for a customer.
-            audit:read: Read the audit trail of a customer.
-            consents:read: Read consents.
-            consents:write: Create and revoke consents.
-            contracts:read: Read contracts and signatures.
-            contracts:write: Create, accept and sign contracts.
-            customers:read: Read identity, address and contact data of a customer.
-            customers:write: Create and change customers.
-            kyc:read: Read the KYC data of a customer.
-            kyc:write: Submit KYC data and request background checks.
+    CustomerAuthorization:
+      type: http
+      scheme: bearer
+      description: |
+        Placeholder for the authorization mechanism defined by the authorization profile of the data provider. It stands for the credentials of the
+        data recipient together with the authorization of the customer. The roles of a security requirement name the data categories the
+        authorization must cover. An authorization profile replaces this scheme with the concrete one (e.g. OAuth 2.0 with scopes named after the
+        data categories) by means of an OpenAPI Overlay.

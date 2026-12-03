@@ -1,0 +1,53 @@
+title: Authorization context
+description: |
+  Authorization of the customer under which the data provider releases data, as reported to the data recipient. How the authorization is given,
+  represented and presented is defined by the authorization profile of the data provider; this object only reports its effect. The data
+  recipient keeps it as evidence of the origin of the data and of the basis on which it received them.
+type: object
+required:
+  - authorizationReference
+  - dataCategories
+  - expiresAt
+  - grantedAt
+  - profileId
+  - purpose
+  - recipient
+properties:
+  authorizationReference:
+    description: Identifier of the authorization, assigned by the data provider. Its format and meaning are defined by the authorization profile.
+    type: string
+    maxLength: 256
+    examples:
+      - authz-4f9c2a71
+  dataCategories:
+    description: Data categories the customer has authorized. Always contains identity.
+    type: array
+    items:
+      $ref: ./DataCategory.yaml
+  expiresAt:
+    description: ISO 8601 timestamp after which the authorization is no longer valid.
+    type: string
+    format: date-time
+    examples:
+      - '2026-12-31T23:59:59Z'
+  grantedAt:
+    description: ISO 8601 timestamp of when the customer gave the authorization.
+    type: string
+    format: date-time
+    examples:
+      - '2026-12-01T10:15:00Z'
+  profileId:
+    description: Authorization profile under which the authorization was given, as listed in the provider metadata.
+    type: string
+    examples:
+      - fapi2-redirect
+  purpose:
+    description: Purpose for which the customer authorized the release of the data.
+    $ref: ./Purpose.yaml
+  recipient:
+    description: Data recipient to which the authorization was given, as authenticated by the data provider.
+    $ref: ./Institution.yaml
+    examples:
+      - name: Bank B AG
+        bic: BANKCHZYXXX
+        lei: 529900T8BM49AURSDO55

@@ -6,6 +6,9 @@ properties:
     description: Address for physical mail. Defaults to residentialAddress if not provided.
     allOf:
       - $ref: ./AddressEntry.yaml
+  provenance:
+    description: Origin and verification of the address data.
+    $ref: ./Provenance.yaml
   residentialAddress:
     description: Primary domicile address required for KYC and tax residency determination.
     allOf:

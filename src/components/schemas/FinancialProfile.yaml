@@ -123,6 +123,9 @@ properties:
         format: date-time
         examples:
           - '2024-03-15T10:12:00Z'
+  provenance:
+    description: Origin and verification of the financial profile.
+    $ref: ./Provenance.yaml
   totalAssets:
     description: Total net worth of the customer.
     type: object

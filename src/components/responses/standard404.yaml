@@ -4,13 +4,14 @@ headers:
   X-Correlation-ID:
     $ref: ../headers/X-Correlation-ID.yaml
 description: |
-  Not Found - Either the endpoint does not exist or the requested resource does not exist.
+  Not Found - The endpoint does not exist, or the requested resource does not exist or is not covered by the authorization. The data provider
+  does not distinguish these cases, so that the existence of a customer relationship is not revealed.
 
   Examples:
   - ResourceNotFound:
   type: /problems/RESOURCE_NOT_FOUND
   title: Resource not found
-  detail: No customer exists for the given customerId
+  detail: No customer covered by the authorization exists for the given customerId
   instance: path/to/corresponding/resource
 content:
   application/problem+json:

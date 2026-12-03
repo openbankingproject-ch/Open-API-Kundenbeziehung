@@ -1,7 +1,8 @@
 title: Identification
-description: Result of the identity verification of the customer (KYC).
+description: Result of an identity verification of the customer (KYC) performed by or on behalf of the data provider.
 type: object
 required:
+  - documentAvailable
   - documentData
   - identificationId
   - identificationMethod
@@ -9,6 +10,11 @@ required:
   - verificationDate
   - verificationLevel
 properties:
+  documentAvailable:
+    description: Whether the data provider can release a copy of the identity document via the document sub-resource of this identification.
+    type: boolean
+    examples:
+      - true
   documentData:
     description: Data of the identity document used for the verification.
     type: object
@@ -32,7 +38,7 @@ properties:
         examples:
           - passport
       expiryDate:
-        description: Document must not be expired at time of verification.
+        description: Expiry date of the identity document. The document was not expired at the time of verification.
         type: string
         format: date
         examples:
@@ -112,7 +118,9 @@ properties:
     examples:
       - '2024-03-15T10:48:03Z'
   verificationLevel:
-    description: Achieved eIDAS trust level. Determines available products and signature types (QES requires QEAA).
+    description: |
+      Achieved eIDAS trust level. The data recipient uses it to decide for which of its products and signature types (e.g. QES requires QEAA)
+      the identification is sufficient.
     type: string
     enum:
       - QEAA
@@ -120,31 +128,6 @@ properties:
       - self-declared
     examples:
       - QEAA
-  auditTrail:
-    description: References to the evidence recorded during the identification.
-    type: object
-    properties:
-      documentScanReference:
-        description: URL/reference to scanned identity document images.
-        type: string
-        examples:
-          - dms://identification/IDV-2024-0042871/document-scan
-      originator:
-        description: Agent ID (VideoIdent) or system identifier (automated methods).
-        type: string
-        examples:
-          - agent-0815
-      timestamp:
-        description: ISO 8601 timestamp of when the evidence was recorded.
-        type: string
-        format: date-time
-        examples:
-          - '2024-03-15T10:48:03Z'
-      videoReference:
-        description: URL/reference to the recorded identification session video.
-        type: string
-        examples:
-          - dms://identification/IDV-2024-0042871/video
   biometricVerification:
     description: Results of the biometric verification.
     type: object
@@ -180,3 +163,8 @@ properties:
         type: number
         examples:
           - 8
+  performedBy:
+    description: Identification service provider that performed the identification on behalf of the data provider, if any.
+    type: string
+    examples:
+      - Example Ident AG

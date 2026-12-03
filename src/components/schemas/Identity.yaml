@@ -101,3 +101,6 @@ properties:
         maxLength: 35
         examples:
           - Dr.
+  provenance:
+    description: Origin and verification of the identity data.
+    $ref: ./Provenance.yaml

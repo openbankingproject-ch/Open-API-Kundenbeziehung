@@ -1,0 +1,41 @@
+title: Customer dossier
+description: |
+  All data of a customer covered by the authorization, as a consistent snapshot. Parts whose data category is not covered by the authorization
+  are omitted.
+type: object
+required:
+  - asOf
+  - authorization
+  - customer
+  - provider
+  - unavailableDataCategories
+properties:
+  asOf:
+    description: ISO 8601 timestamp of the snapshot.
+    type: string
+    format: date-time
+    examples:
+      - '2026-12-01T10:16:30Z'
+  authorization:
+    description: Authorization under which the data provider released the dossier.
+    $ref: ./AuthorizationContext.yaml
+  customer:
+    description: Identity data of the customer and, if covered by the authorization, address and contact data.
+    $ref: ./Customer.yaml
+  provider:
+    description: The data provider that released the dossier.
+    $ref: ./Institution.yaml
+  unavailableDataCategories:
+    description: Data categories covered by the authorization for which the data provider holds no data.
+    type: array
+    items:
+      $ref: ./DataCategory.yaml
+  financialProfile:
+    description: Financial profile of the customer, if covered by the authorization.
+    $ref: ./FinancialProfile.yaml
+  identification:
+    description: Most recent identification of the customer, if covered by the authorization.
+    $ref: ./Identification.yaml
+  selfDeclaration:
+    description: Self declaration of the customer, if covered by the authorization.
+    $ref: ./SelfDeclaration.yaml

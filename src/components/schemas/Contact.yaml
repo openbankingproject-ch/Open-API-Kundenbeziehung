@@ -28,6 +28,9 @@ properties:
       - app
     examples:
       - app
+  provenance:
+    description: Origin and verification of the contact data.
+    $ref: ./Provenance.yaml
   verificationStatus:
     description: Verification state of the contact details.
     type: object

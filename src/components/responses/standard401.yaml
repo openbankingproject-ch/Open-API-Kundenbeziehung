@@ -3,7 +3,9 @@ headers:
     $ref: ../headers/Content-Language.yaml
   X-Correlation-ID:
     $ref: ../headers/X-Correlation-ID.yaml
-description: Unauthorized - The request has not been applied because it provides no valid authentication credentials for the target resource.
+description: |
+  Unauthorized - The request provides no valid credentials of the data recipient. Which credentials are expected is defined by the authorization
+  profile of the data provider.
 content:
   application/problem+json:
     schema:

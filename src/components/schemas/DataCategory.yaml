@@ -1,0 +1,15 @@
+title: Data category
+description: |
+  Category of personal data that an authorization of the customer can cover. Each operation names the data categories it releases as roles of
+  its security requirement.
+type: string
+enum:
+  - identity
+  - address
+  - contact
+  - selfDeclaration
+  - financialProfile
+  - identification
+  - identificationDocument
+examples:
+  - identity

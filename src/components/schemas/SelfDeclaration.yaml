@@ -88,6 +88,9 @@ properties:
     type: boolean
     examples:
       - false
+  provenance:
+    description: Origin and verification of the self declaration.
+    $ref: ./Provenance.yaml
   tin:
     description: Tax Identification Number for the declared tax domicile (e.g. AHV/AVS for CH).
     type: string
