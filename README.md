@@ -4,6 +4,18 @@ OpenAPI 3.1 specification for the Customer Relationship API (version 3.0.0). The
 
 View it in the Swagger editor: [onboardingAPI.yaml](https://editor.swagger.io/?url=https://raw.githubusercontent.com/openbankingproject-ch/Open-API-Kundenbeziehung/refs/heads/alpha/onboardingAPI.yaml)
 
+## Link to previous research work
+
+At the following [Link](https://github.com/openbankingproject-ch/Open-API-Kundenbeziehung-Legacy#dokumentations%C3%BCbersicht) you can find resources about previous research about the following topics:
+- Market analysis	
+- Business requirements
+- Reference Process
+- API Endpoint Design	
+- Trust network
+- Consent und Security Flow	
+- Legal Analysis 
+- Testing and Verification
+
 ## How the API is shaped
 
 There are two roles:
