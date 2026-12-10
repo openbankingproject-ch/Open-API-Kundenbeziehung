@@ -1,0 +1,21 @@
+title: Customer
+description: |
+  Natural person with a relationship to the data provider, with identity data and, if the authorization covers the data categories address and
+  contact, address and contact data.
+type: object
+required:
+  - customerId
+  - identity
+properties:
+  customerId:
+    description: |
+      Identifier of the customer at the data provider. Opaque to the data recipient and only valid together with an authorization that covers the
+      customer.
+    $ref: ./generic/Id.yaml
+    readOnly: true
+  identity:
+    $ref: ./Identity.yaml
+  address:
+    $ref: ./AddressData.yaml
+  contact:
+    $ref: ./Contact.yaml

@@ -1,5 +1,24 @@
-description: Invalid request payload
+headers:
+  Content-Language:
+    $ref: ../headers/Content-Language.yaml
+  X-Correlation-ID:
+    $ref: ../headers/X-Correlation-ID.yaml
+description: |
+  Bad Request - The format of the request was invalid.
+
+  Examples:
+  - InvalidPayload:
+  type: /problems/INVALID_PAYLOAD
+  title: Payload does not comply with API specification
+  detail: Malformed JSON
+  instance: path/to/corresponding/resource
+
+  - InvalidParameter:
+  type: /problems/INVALID_PAYLOAD
+  title: Invalid parameter values have been detected
+  detail: The field country must be an ISO 3166-1 alpha-2 country code
+  instance: path/to/corresponding/resource
 content:
-  application/json:
+  application/problem+json:
     schema:
-      $ref: ../schemas/Error.yaml
+      $ref: ../schemas/CommonErrorResponse.yaml

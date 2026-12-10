@@ -1,253 +1,432 @@
 openapi: 3.1.0
 info:
-  title: FAPI 2.0 Digital Banking Onboarding API
-  version: 1.0.0
-  description: >
-    FAPI 2.0-compliant digital banking customer onboarding API.
-    The onboarding is structured as a 10-step pipeline, from session
-    initialization through to final account provisioning.
+  title: Customer Relationship API
+  version: 3.0.0
+  description: |
+    API for sharing the verified data of a customer between financial institutions, so that a customer who already has a relationship with
+    one institution does not have to enter and verify the same data again when opening a relationship with another one (account opening,
+    loan, mortgage, investment services, insurance).
 
+    Roles:
+    - Data provider: the institution that already has a relationship with the customer and serves the data of the customer (institution A).
+    - Data recipient: the institution with which the customer wants to open a relationship and which calls this API at the data provider
+    (institution B).
+
+    Every participating institution hosts this API for its own customers and acts as data recipient towards all other participants. The API
+    is read-only: how the data recipient continues its own onboarding (own AML screening, contracts, account opening) is internal to the data
+    recipient and not part of this specification.
+
+    Typical flow:
+    1. The data recipient reads the public provider metadata (GET /provider-metadata) and learns which authorization profiles the data provider
+    supports.
+    2. The customer gives an authorization at the data provider, following one of these authorization profiles.
+    3. The data recipient lists the customers covered by the authorization (GET /customers) and receives the customerId and the authorization
+    context.
+    4. The data recipient retrieves the dossier (GET /customers/{customerId}/dossier) or single data categories, and the copy of the
+    identification document if needed.
+
+    Consent and security are implementation details. This specification defines what an authorization must guarantee and how its effect is
+    observable, but not the mechanism by which it is obtained, represented or presented. The mechanism is defined by authorization profiles of
+    the data provider (see externalDocs). Every authorization profile MUST guarantee that:
+    - R1: the data provider authenticates the data recipient.
+    - R2: the data provider releases data only under an authorization that the customer gave to the data provider, bound to one data recipient,
+    one purpose, a set of data categories and a period of validity. Every authorization covers the data category identity.
+    - R3: the data provider authenticates the customer with strong authentication when the customer gives the authorization.
+    - R4: the authorization expires and the customer can revoke it at the data provider at any time.
+    - R5: the data provider records every release of data (data recipient, customer, data categories, purpose, time).
+    - R6: all communication is confidential and integrity protected.
+    - R7: the data provider does not reveal whether a customer relationship exists unless an authorization covers it.
+
+    How this is reflected in this specification:
+    - The security scheme CustomerAuthorization is a placeholder for the mechanism of the authorization profile. Each operation names, as roles
+    of its security requirement, the data categories the authorization must cover.
+    - The outcome is the same for every mechanism: 401 for missing credentials of the data recipient, 403 with the problem types
+    RECIPIENT_NOT_ACCEPTED, AUTHORIZATION_EXPIRED, AUTHORIZATION_REVOKED and DATA_CATEGORY_NOT_AUTHORIZED, and 404 for customers not covered
+    by the authorization.
+    - The authorization context (data recipient, purpose, data categories, validity and an opaque reference) is returned to the data recipient
+    as evidence of the origin of the data.
+    - The provider metadata lists the supported authorization profiles. A profile is published as an OpenAPI Overlay that replaces the
+    placeholder security scheme with the concrete one.
+  contact:
+    name: Common API
+    email: info@common-api.ch
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+servers:
+  - url: https://{providerHost}/customer-relationship/v3
+    description: API of a data provider. Every participating institution hosts the API under its own host.
+    variables:
+      providerHost:
+        default: api.provider.example
+        description: Host of the data provider.
+externalDocs:
+  description: Authorization profiles, i.e. the requirements every provider-specific consent and security mechanism must fulfil, and examples.
+  url: https://github.com/openbankingproject-ch/Open-API-Kundenbeziehung/blob/main/profiles/README.md
+tags:
+  - name: customers
+    description: Identity, address and contact data of the customer and the dossier with all data covered by the authorization.
+  - name: kyc
+    description: Know-your-customer data, i.e. self declaration, financial profile and identity verification including the document copy.
+  - name: provider-metadata
+    description: Public information about the data provider, the data it can release and the authorization profiles it supports.
+security:
+  - CustomerAuthorization: []
 paths:
-  /onboarding/initialization:
-    post:
-      summary: Step 1 – Initialize onboarding session
-      operationId: createInitialization
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/InitializationRequest.yaml
-      responses:
-        '201':
-          description: Onboarding session created
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/InitializationResponse.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-
-  /onboarding/{processId}/product-selection:
-    put:
-      summary: Step 2 – Select banking products
-      operationId: updateProductSelection
+  /provider-metadata:
+    get:
+      tags:
+        - provider-metadata
+      summary: Get the provider metadata
+      description: |
+        Returns the identity of the data provider, the version of this specification it implements, the data categories and purposes it supports
+        and the authorization profiles a data recipient can use. The operation is public, so that a data recipient can find out how to obtain an
+        authorization before it holds one.
+      operationId: getProviderMetadata
+      security: []
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/ProductSelection.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Product selection updated
+          description: The metadata of the data provider.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
-                $ref: ./components/schemas/ProductSelection.yaml
+                $ref: ./components/schemas/ProviderMetadata.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers:
+    get:
+      tags:
+        - customers
+      summary: Get a list of the customers covered by the authorization
+      description: |
+        Returns the customer to whom the authorization presented with the request is bound, together with the authorization context. A data
+        recipient calls this operation first to learn the customerId under which the data provider holds the data. The data recipient does not
+        send any personal data to identify the customer: the binding to the customer is established when the customer gives the authorization at
+        the data provider. The list never contains customers that are not covered by the authorization and normally contains exactly one entry.
+      operationId: listCustomers
+      security:
+        - CustomerAuthorization:
+            - identity
+      parameters:
+        - $ref: ./components/parameters/header/correlation.yaml
+      responses:
+        '200':
+          description: The customers covered by the authorization and the authorization context.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - authorization
+                  - customers
+                properties:
+                  authorization:
+                    $ref: ./components/schemas/AuthorizationContext.yaml
+                  customers:
+                    type: array
+                    items:
+                      $ref: ./components/schemas/Customer.yaml
+        '400':
+          $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}:
+    get:
+      tags:
+        - customers
+      summary: Get a customer
+      description: |
+        Returns the identity data of the customer and, if the authorization covers the data categories address and contact, the address and contact
+        data. Parts not covered by the authorization are omitted.
+      operationId: getCustomer
+      security:
+        - CustomerAuthorization:
+            - identity
+      parameters:
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
+      responses:
+        '200':
+          description: The specified customer.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
+          content:
+            application/json:
+              schema:
+                $ref: ./components/schemas/Customer.yaml
+        '400':
+          $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/consent:
-    put:
-      summary: Step 3 – Record consent
-      operationId: updateConsent
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/dossier:
+    get:
+      tags:
+        - customers
+      summary: Get the dossier of a customer
+      description: |
+        Returns all data covered by the authorization in one consistent snapshot: identity, address and contact data, self declaration, financial
+        profile and the most recent identification. Data categories that the authorization covers but for which the data provider holds no data
+        are listed in unavailableDataCategories. The copy of the identification document is not part of the dossier and is retrieved separately.
+      operationId: getCustomerDossier
+      security:
+        - CustomerAuthorization:
+            - identity
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Consent.yaml
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Consent recorded
+          description: The dossier of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
-                $ref: ./components/schemas/Consent.yaml
+                $ref: ./components/schemas/CustomerDossier.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/self-declaration:
-    put:
-      summary: Step 4 – Self declaration (FATCA / CRS / AML)
-      operationId: updateSelfDeclaration
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/self-declaration:
+    get:
+      tags:
+        - kyc
+      summary: Get the self declaration of a customer
+      description: |
+        Returns the self declaration of the customer on beneficial ownership, tax residency and source of funds (FATCA / CRS / AML) as held by the
+        data provider.
+      operationId: getSelfDeclaration
+      security:
+        - CustomerAuthorization:
+            - selfDeclaration
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/SelfDeclaration.yaml
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Self declaration updated
+          description: The self declaration of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
                 $ref: ./components/schemas/SelfDeclaration.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/base-data:
-    put:
-      summary: Step 5 – Collect base data (identity, address, contact)
-      operationId: updateBaseData
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/financial-profile:
+    get:
+      tags:
+        - kyc
+      summary: Get the financial profile of a customer
+      description: |
+        Returns assets, income, employment, education and financial knowledge of the customer (MiFID II / KYC extended data) as held by the data
+        provider.
+      operationId: getFinancialProfile
+      security:
+        - CustomerAuthorization:
+            - financialProfile
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/BaseData.yaml
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Base data updated
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/BaseData.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/financial-profile:
-    put:
-      summary: Step 6 – Collect financial profile (MiFID II / KYC extended data)
-      operationId: updateFinancialProfile
-      parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/FinancialProfile.yaml
-      responses:
-        '200':
-          description: Financial profile updated
+          description: The financial profile of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
                 $ref: ./components/schemas/FinancialProfile.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/identification:
-    put:
-      summary: Step 7 – Identity verification (KYC)
-      operationId: updateIdentification
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/identifications:
+    get:
+      tags:
+        - kyc
+      summary: Get a list of all identifications of a customer
+      description: |
+        Returns all identity verifications of the customer performed by or on behalf of the data provider, most recent first. The data recipient
+        decides under its own regulatory obligations whether it can rely on an identification.
+      operationId: listIdentifications
+      security:
+        - CustomerAuthorization:
+            - identification
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Identification.yaml
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/query/cursor.yaml
+        - $ref: ./components/parameters/query/limit.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Identification updated
+          description: Paginated list of identifications.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
+            X-Next-Cursor:
+              $ref: ./components/headers/X-Next-Cursor.yaml
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - identifications
+                properties:
+                  identifications:
+                    type: array
+                    items:
+                      $ref: ./components/schemas/Identification.yaml
+        '400':
+          $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
+        '404':
+          $ref: ./components/responses/standard404.yaml
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/identifications/{identificationId}:
+    get:
+      tags:
+        - kyc
+      summary: Get an identification
+      description: Returns a specific identity verification of the customer.
+      operationId: getIdentification
+      security:
+        - CustomerAuthorization:
+            - identification
+      parameters:
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/path/identification_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
+      responses:
+        '200':
+          description: The specified identification.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
             application/json:
               schema:
                 $ref: ./components/schemas/Identification.yaml
         '400':
           $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/background-checks:
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+  /customers/{customerId}/identifications/{identificationId}/document:
     get:
-      summary: Step 8 – Retrieve AML / compliance check results
-      operationId: getBackgroundChecks
+      tags:
+        - kyc
+      summary: Get the copy of the identification document
+      description: |
+        Returns the copy of the identity document used for the identification as a PDF, for the documentation obligations of the data recipient.
+        Available only if documentAvailable of the identification is true; otherwise 404 is returned.
+      operationId: getIdentificationDocument
+      security:
+        - CustomerAuthorization:
+            - identificationDocument
       parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
+        - $ref: ./components/parameters/path/customer_id.yaml
+        - $ref: ./components/parameters/path/identification_id.yaml
+        - $ref: ./components/parameters/header/correlation.yaml
       responses:
         '200':
-          description: Background check results
+          description: The copy of the identity document.
+          headers:
+            X-Correlation-ID:
+              $ref: ./components/headers/X-Correlation-ID.yaml
           content:
-            application/json:
+            application/pdf:
               schema:
-                $ref: ./components/schemas/BackgroundChecks.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/contract-acceptance:
-    put:
-      summary: Step 9 – Accept contracts
-      operationId: updateContractAcceptance
-      parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/ContractAcceptance.yaml
-      responses:
-        '200':
-          description: Contract acceptance updated
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/ContractAcceptance.yaml
+                type: string
+                format: binary
         '400':
           $ref: ./components/responses/standard400.yaml
+        '401':
+          $ref: ./components/responses/standard401.yaml
+        '403':
+          $ref: ./components/responses/standard403.yaml
         '404':
           $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/signature:
-    put:
-      summary: Step 10 – Digital signature
-      operationId: updateSignature
-      parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: ./components/schemas/Signature.yaml
-      responses:
-        '200':
-          description: Signature recorded
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/Signature.yaml
-        '400':
-          $ref: ./components/responses/standard400.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
-
-  /onboarding/{processId}/metadata:
-    get:
-      summary: Step 11 – Retrieve process metadata and audit trail
-      operationId: getMetadata
-      parameters:
-        - $ref: ./components/parameters/path/process_id.yaml
-      responses:
-        '200':
-          description: Process metadata
-          content:
-            application/json:
-              schema:
-                $ref: ./components/schemas/ProcessMetadata.yaml
-        '404':
-          $ref: ./components/responses/standard404.yaml
+        '500':
+          $ref: ./components/responses/standard500.yaml
+        '503':
+          $ref: ./components/responses/standard503.yaml
+components:
+  securitySchemes:
+    CustomerAuthorization:
+      type: http
+      scheme: bearer
+      description: |
+        Placeholder for the authorization mechanism defined by the authorization profile of the data provider. It stands for the credentials of the
+        data recipient together with the authorization of the customer. The roles of a security requirement name the data categories the
+        authorization must cover. An authorization profile replaces this scheme with the concrete one (e.g. OAuth 2.0 with scopes named after the
+        data categories) by means of an OpenAPI Overlay.

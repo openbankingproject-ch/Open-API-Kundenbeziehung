@@ -1,0 +1,37 @@
+title: Provenance
+description: |
+  Origin and verification of a set of personal data at the data provider. The data recipient uses it to decide whether it can rely on the data
+  or has to verify them again.
+type: object
+required:
+  - collectedAt
+  - source
+properties:
+  collectedAt:
+    description: ISO 8601 timestamp of when the data provider collected the data.
+    type: string
+    format: date-time
+    examples:
+      - '2024-03-15T09:45:00Z'
+  source:
+    description: |
+      How the data provider obtained or verified the data: customer_declared (declared by the customer, not verified), document_verified
+      (verified against an identity document or other evidence), register_verified (verified against an official register) or provider_verified
+      (verified by the data provider by other means, e.g. a confirmation code).
+    type: string
+    enum:
+      - customer_declared
+      - document_verified
+      - register_verified
+      - provider_verified
+    examples:
+      - document_verified
+  identificationId:
+    description: Identification whose identity document was used to verify the data, if source is document_verified.
+    $ref: ./generic/Id.yaml
+  lastVerifiedAt:
+    description: ISO 8601 timestamp of the most recent verification of the data by the data provider.
+    type: string
+    format: date-time
+    examples:
+      - '2025-11-02T14:20:00Z'

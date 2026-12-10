@@ -1,433 +1,1328 @@
 openapi: 3.1.0
 info:
-  title: FAPI 2.0 Digital Banking Onboarding API
-  version: 1.0.0
+  title: Customer Relationship API
+  version: 3.0.0
   description: |
-    FAPI 2.0-compliant digital banking customer onboarding API. The onboarding is structured as a 10-step pipeline, from session initialization through to final account provisioning.
+    API for sharing the verified data of a customer between financial institutions, so that a customer who already has a relationship with
+    one institution does not have to enter and verify the same data again when opening a relationship with another one (account opening,
+    loan, mortgage, investment services, insurance).
+
+    Roles:
+    - Data provider: the institution that already has a relationship with the customer and serves the data of the customer (institution A).
+    - Data recipient: the institution with which the customer wants to open a relationship and which calls this API at the data provider
+    (institution B).
+
+    Every participating institution hosts this API for its own customers and acts as data recipient towards all other participants. The API
+    is read-only: how the data recipient continues its own onboarding (own AML screening, contracts, account opening) is internal to the data
+    recipient and not part of this specification.
+
+    Typical flow:
+    1. The data recipient reads the public provider metadata (GET /provider-metadata) and learns which authorization profiles the data provider
+    supports.
+    2. The customer gives an authorization at the data provider, following one of these authorization profiles.
+    3. The data recipient lists the customers covered by the authorization (GET /customers) and receives the customerId and the authorization
+    context.
+    4. The data recipient retrieves the dossier (GET /customers/{customerId}/dossier) or single data categories, and the copy of the
+    identification document if needed.
+
+    Consent and security are implementation details. This specification defines what an authorization must guarantee and how its effect is
+    observable, but not the mechanism by which it is obtained, represented or presented. The mechanism is defined by authorization profiles of
+    the data provider (see externalDocs). Every authorization profile MUST guarantee that:
+    - R1: the data provider authenticates the data recipient.
+    - R2: the data provider releases data only under an authorization that the customer gave to the data provider, bound to one data recipient,
+    one purpose, a set of data categories and a period of validity. Every authorization covers the data category identity.
+    - R3: the data provider authenticates the customer with strong authentication when the customer gives the authorization.
+    - R4: the authorization expires and the customer can revoke it at the data provider at any time.
+    - R5: the data provider records every release of data (data recipient, customer, data categories, purpose, time).
+    - R6: all communication is confidential and integrity protected.
+    - R7: the data provider does not reveal whether a customer relationship exists unless an authorization covers it.
+
+    How this is reflected in this specification:
+    - The security scheme CustomerAuthorization is a placeholder for the mechanism of the authorization profile. Each operation names, as roles
+    of its security requirement, the data categories the authorization must cover.
+    - The outcome is the same for every mechanism: 401 for missing credentials of the data recipient, 403 with the problem types
+    RECIPIENT_NOT_ACCEPTED, AUTHORIZATION_EXPIRED, AUTHORIZATION_REVOKED and DATA_CATEGORY_NOT_AUTHORIZED, and 404 for customers not covered
+    by the authorization.
+    - The authorization context (data recipient, purpose, data categories, validity and an opaque reference) is returned to the data recipient
+    as evidence of the origin of the data.
+    - The provider metadata lists the supported authorization profiles. A profile is published as an OpenAPI Overlay that replaces the
+    placeholder security scheme with the concrete one.
+  contact:
+    name: Common API
+    email: info@common-api.ch
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+servers:
+  - url: https://{providerHost}/customer-relationship/v3
+    description: API of a data provider. Every participating institution hosts the API under its own host.
+    variables:
+      providerHost:
+        default: api.provider.example
+        description: Host of the data provider.
+externalDocs:
+  description: Authorization profiles, i.e. the requirements every provider-specific consent and security mechanism must fulfil, and examples.
+  url: https://github.com/openbankingproject-ch/Open-API-Kundenbeziehung/blob/main/profiles/README.md
+tags:
+  - name: customers
+    description: Identity, address and contact data of the customer and the dossier with all data covered by the authorization.
+  - name: kyc
+    description: Know-your-customer data, i.e. self declaration, financial profile and identity verification including the document copy.
+  - name: provider-metadata
+    description: Public information about the data provider, the data it can release and the authorization profiles it supports.
+security:
+  - CustomerAuthorization: []
 paths:
-  /onboarding/initialization:
-    post:
-      summary: Step 1 – Initialize onboarding session
-      operationId: createInitialization
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/InitializationRequest'
-      responses:
-        '201':
-          description: Onboarding session created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InitializationResponse'
-        '400':
-          $ref: '#/components/responses/standard400'
-  /onboarding/{processId}/product-selection:
-    put:
-      summary: Step 2 – Select banking products
-      operationId: updateProductSelection
+  /provider-metadata:
+    get:
+      tags:
+        - provider-metadata
+      summary: Get the provider metadata
+      description: |
+        Returns the identity of the data provider, the version of this specification it implements, the data categories and purposes it supports
+        and the authorization profiles a data recipient can use. The operation is public, so that a data recipient can find out how to obtain an
+        authorization before it holds one.
+      operationId: getProviderMetadata
+      security: []
       parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProductSelection'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Product selection updated
+          description: The metadata of the data provider.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductSelection'
+                $ref: '#/components/schemas/ProviderMetadata'
         '400':
           $ref: '#/components/responses/standard400'
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers:
+    get:
+      tags:
+        - customers
+      summary: Get a list of the customers covered by the authorization
+      description: |
+        Returns the customer to whom the authorization presented with the request is bound, together with the authorization context. A data
+        recipient calls this operation first to learn the customerId under which the data provider holds the data. The data recipient does not
+        send any personal data to identify the customer: the binding to the customer is established when the customer gives the authorization at
+        the data provider. The list never contains customers that are not covered by the authorization and normally contains exactly one entry.
+      operationId: listCustomers
+      security:
+        - CustomerAuthorization:
+            - identity
+      parameters:
+        - $ref: '#/components/parameters/correlation'
+      responses:
+        '200':
+          description: The customers covered by the authorization and the authorization context.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - authorization
+                  - customers
+                properties:
+                  authorization:
+                    $ref: '#/components/schemas/AuthorizationContext'
+                  customers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}:
+    get:
+      tags:
+        - customers
+      summary: Get a customer
+      description: |
+        Returns the identity data of the customer and, if the authorization covers the data categories address and contact, the address and contact
+        data. Parts not covered by the authorization are omitted.
+      operationId: getCustomer
+      security:
+        - CustomerAuthorization:
+            - identity
+      parameters:
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/correlation'
+      responses:
+        '200':
+          description: The specified customer.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/consent:
-    put:
-      summary: Step 3 – Record consent
-      operationId: updateConsent
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/dossier:
+    get:
+      tags:
+        - customers
+      summary: Get the dossier of a customer
+      description: |
+        Returns all data covered by the authorization in one consistent snapshot: identity, address and contact data, self declaration, financial
+        profile and the most recent identification. Data categories that the authorization covers but for which the data provider holds no data
+        are listed in unavailableDataCategories. The copy of the identification document is not part of the dossier and is retrieved separately.
+      operationId: getCustomerDossier
+      security:
+        - CustomerAuthorization:
+            - identity
       parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Consent'
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Consent recorded
+          description: The dossier of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Consent'
+                $ref: '#/components/schemas/CustomerDossier'
         '400':
           $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/self-declaration:
-    put:
-      summary: Step 4 – Self declaration (FATCA / CRS / AML)
-      operationId: updateSelfDeclaration
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/self-declaration:
+    get:
+      tags:
+        - kyc
+      summary: Get the self declaration of a customer
+      description: |
+        Returns the self declaration of the customer on beneficial ownership, tax residency and source of funds (FATCA / CRS / AML) as held by the
+        data provider.
+      operationId: getSelfDeclaration
+      security:
+        - CustomerAuthorization:
+            - selfDeclaration
       parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SelfDeclaration'
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Self declaration updated
+          description: The self declaration of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SelfDeclaration'
         '400':
           $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/base-data:
-    put:
-      summary: Step 5 – Collect base data (identity, address, contact)
-      operationId: updateBaseData
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/financial-profile:
+    get:
+      tags:
+        - kyc
+      summary: Get the financial profile of a customer
+      description: |
+        Returns assets, income, employment, education and financial knowledge of the customer (MiFID II / KYC extended data) as held by the data
+        provider.
+      operationId: getFinancialProfile
+      security:
+        - CustomerAuthorization:
+            - financialProfile
       parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BaseData'
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Base data updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/BaseData'
-        '400':
-          $ref: '#/components/responses/standard400'
-        '404':
-          $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/financial-profile:
-    put:
-      summary: Step 6 – Collect financial profile (MiFID II / KYC extended data)
-      operationId: updateFinancialProfile
-      parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/FinancialProfile'
-      responses:
-        '200':
-          description: Financial profile updated
+          description: The financial profile of the customer.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/FinancialProfile'
         '400':
           $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/identification:
-    put:
-      summary: Step 7 – Identity verification (KYC)
-      operationId: updateIdentification
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/identifications:
+    get:
+      tags:
+        - kyc
+      summary: Get a list of all identifications of a customer
+      description: |
+        Returns all identity verifications of the customer performed by or on behalf of the data provider, most recent first. The data recipient
+        decides under its own regulatory obligations whether it can rely on an identification.
+      operationId: listIdentifications
+      security:
+        - CustomerAuthorization:
+            - identification
       parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Identification'
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Identification updated
+          description: Paginated list of identifications.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
+            X-Next-Cursor:
+              $ref: '#/components/headers/X-Next-Cursor'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - identifications
+                properties:
+                  identifications:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Identification'
+        '400':
+          $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
+        '404':
+          $ref: '#/components/responses/standard404'
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/identifications/{identificationId}:
+    get:
+      tags:
+        - kyc
+      summary: Get an identification
+      description: Returns a specific identity verification of the customer.
+      operationId: getIdentification
+      security:
+        - CustomerAuthorization:
+            - identification
+      parameters:
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/identification_id'
+        - $ref: '#/components/parameters/correlation'
+      responses:
+        '200':
+          description: The specified identification.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Identification'
         '400':
           $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/background-checks:
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
+  /customers/{customerId}/identifications/{identificationId}/document:
     get:
-      summary: Step 8 – Retrieve AML / compliance check results
-      operationId: getBackgroundChecks
+      tags:
+        - kyc
+      summary: Get the copy of the identification document
+      description: |
+        Returns the copy of the identity document used for the identification as a PDF, for the documentation obligations of the data recipient.
+        Available only if documentAvailable of the identification is true; otherwise 404 is returned.
+      operationId: getIdentificationDocument
+      security:
+        - CustomerAuthorization:
+            - identificationDocument
       parameters:
-        - $ref: '#/components/parameters/process_id'
+        - $ref: '#/components/parameters/customer_id'
+        - $ref: '#/components/parameters/identification_id'
+        - $ref: '#/components/parameters/correlation'
       responses:
         '200':
-          description: Background check results
+          description: The copy of the identity document.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
           content:
-            application/json:
+            application/pdf:
               schema:
-                $ref: '#/components/schemas/BackgroundChecks'
-        '404':
-          $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/contract-acceptance:
-    put:
-      summary: Step 9 – Accept contracts
-      operationId: updateContractAcceptance
-      parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ContractAcceptance'
-      responses:
-        '200':
-          description: Contract acceptance updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ContractAcceptance'
+                type: string
+                format: binary
         '400':
           $ref: '#/components/responses/standard400'
+        '401':
+          $ref: '#/components/responses/standard401'
+        '403':
+          $ref: '#/components/responses/standard403'
         '404':
           $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/signature:
-    put:
-      summary: Step 10 – Digital signature
-      operationId: updateSignature
-      parameters:
-        - $ref: '#/components/parameters/process_id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Signature'
-      responses:
-        '200':
-          description: Signature recorded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Signature'
-        '400':
-          $ref: '#/components/responses/standard400'
-        '404':
-          $ref: '#/components/responses/standard404'
-  /onboarding/{processId}/metadata:
-    get:
-      summary: Step 11 – Retrieve process metadata and audit trail
-      operationId: getMetadata
-      parameters:
-        - $ref: '#/components/parameters/process_id'
-      responses:
-        '200':
-          description: Process metadata
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProcessMetadata'
-        '404':
-          $ref: '#/components/responses/standard404'
+        '500':
+          $ref: '#/components/responses/standard500'
+        '503':
+          $ref: '#/components/responses/standard503'
 components:
   schemas:
-    InitializationRequest:
+    AuthorizationProfile:
+      title: Authorization profile
+      description: |
+        Mechanism a data recipient uses to obtain an authorization of the customer and to authenticate its requests to the data provider. The profile
+        is defined and documented by the data provider or by a scheme the data provider takes part in.
       type: object
       required:
-        - cookiesAccepted
-        - dataProcessingConsent
-        - selectedCountry
-        - serviceType
+        - documentationUrl
+        - profileId
       properties:
-        cookiesAccepted:
-          type: boolean
-          description: General cookie banner acceptance. Required before any session persistence.
-        cookieConsent:
-          type: boolean
-          description: Granular consent for specific cookie categories (analytics, marketing, etc.).
-        dataProcessingConsent:
-          type: boolean
-          description: GDPR/DSG consent for personal data processing. Must be granted before any data collection.
-        selectedCountry:
+        documentationUrl:
+          description: URL of the documentation of the profile, covering all items of the profile requirements of this specification.
+          type: string
+          format: uri
+          examples:
+            - https://developer.provider.example/profiles/fapi2-redirect
+        profileId:
+          description: Identifier of the profile, unique at the data provider.
+          type: string
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+          examples:
+            - fapi2-redirect
+        metadataUrl:
+          description: URL of machine-readable metadata of the profile, e.g. OAuth 2.0 authorization server metadata (RFC 8414).
+          type: string
+          format: uri
+          examples:
+            - https://auth.provider.example/.well-known/oauth-authorization-server
+        overlayUrl:
+          description: URL of the OpenAPI Overlay that turns this specification into the concrete API description of the profile.
+          type: string
+          format: uri
+          examples:
+            - https://developer.provider.example/profiles/fapi2-redirect.overlay.yaml
+    DataCategory:
+      title: Data category
+      description: |
+        Category of personal data that an authorization of the customer can cover. Each operation names the data categories it releases as roles of
+        its security requirement.
+      type: string
+      enum:
+        - identity
+        - address
+        - contact
+        - selfDeclaration
+        - financialProfile
+        - identification
+        - identificationDocument
+      examples:
+        - identity
+    Institution:
+      title: Institution
+      description: Financial institution that takes part in the data sharing, as data provider or as data recipient.
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          description: Legal name of the institution.
+          type: string
+          maxLength: 140
+          examples:
+            - Bank A AG
+        bic:
+          description: Business Identifier Code (ISO 9362) of the institution.
+          type: string
+          pattern: ^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$
+          examples:
+            - BANKCHZZXXX
+        lei:
+          description: Legal Entity Identifier (ISO 17442) of the institution.
+          type: string
+          pattern: ^[A-Z0-9]{18}[0-9]{2}$
+          examples:
+            - 5299000J2N45DDNE4Y28
+    Purpose:
+      title: Purpose
+      description: |
+        Purpose for which the data recipient processes the data. The purpose is part of the authorization of the customer and limits the use of the
+        data by the data recipient.
+      type: string
+      enum:
+        - account_opening
+        - loan_application
+        - mortgage_application
+        - investment_services
+        - insurance_application
+      examples:
+        - account_opening
+    ProviderMetadata:
+      title: Provider metadata
+      description: Public information a data recipient needs before it requests data from the data provider.
+      type: object
+      required:
+        - authorizationProfiles
+        - dataCategories
+        - provider
+        - purposes
+        - specificationVersion
+      properties:
+        authorizationProfiles:
+          description: Authorization profiles the data provider supports. A data recipient uses one of them to obtain an authorization of the customer.
+          type: array
+          items:
+            $ref: '#/components/schemas/AuthorizationProfile'
+          minItems: 1
+        dataCategories:
+          description: Data categories the data provider can release.
+          type: array
+          items:
+            $ref: '#/components/schemas/DataCategory'
+        provider:
+          description: The data provider.
+          $ref: '#/components/schemas/Institution'
+        purposes:
+          description: Purposes for which the data provider accepts authorizations.
+          type: array
+          items:
+            $ref: '#/components/schemas/Purpose'
+        specificationVersion:
+          description: Version of this specification the data provider implements.
+          type: string
+          examples:
+            - 3.0.0
+    CommonErrorResponse:
+      title: Common Error Response
+      description: General error response structure according to RFC 7807 (Problem Details for HTTP APIs) used in different response codes.
+      type: object
+      properties:
+        detail:
+          description: A human-readable explanation specific to this occurrence of the problem.
+          type: string
+          examples:
+            - The field country must be an ISO 3166-1 alpha-2 country code.
+        instance:
+          description: A (relative) URI reference that identifies the specific occurrence of the problem.
+          type: string
+          examples:
+            - /customers/c-7f3a9b2e
+        status:
+          description: The HTTP status code generated by the origin server for this occurrence of the problem.
+          type: integer
+          examples:
+            - 400
+        title:
+          description: A short, human-readable summary of the problem type.
+          type: string
+          examples:
+            - Bad Request
+        type:
+          description: |
+            A URI reference that identifies the problem type. When "about:blank" is used, the title SHOULD be the same as the recommended HTTP
+            status phrase for that code (e.g., "Not Found" for 404, and so on).
+          type: string
+          examples:
+            - about:blank
+    AuthorizationContext:
+      title: Authorization context
+      description: |
+        Authorization of the customer under which the data provider releases data, as reported to the data recipient. How the authorization is given,
+        represented and presented is defined by the authorization profile of the data provider; this object only reports its effect. The data
+        recipient keeps it as evidence of the origin of the data and of the basis on which it received them.
+      type: object
+      required:
+        - authorizationReference
+        - dataCategories
+        - expiresAt
+        - grantedAt
+        - profileId
+        - purpose
+        - recipient
+      properties:
+        authorizationReference:
+          description: Identifier of the authorization, assigned by the data provider. Its format and meaning are defined by the authorization profile.
+          type: string
+          maxLength: 256
+          examples:
+            - authz-4f9c2a71
+        dataCategories:
+          description: Data categories the customer has authorized. Always contains identity.
+          type: array
+          items:
+            $ref: '#/components/schemas/DataCategory'
+        expiresAt:
+          description: ISO 8601 timestamp after which the authorization is no longer valid.
+          type: string
+          format: date-time
+          examples:
+            - '2026-12-31T23:59:59Z'
+        grantedAt:
+          description: ISO 8601 timestamp of when the customer gave the authorization.
+          type: string
+          format: date-time
+          examples:
+            - '2026-12-01T10:15:00Z'
+        profileId:
+          description: Authorization profile under which the authorization was given, as listed in the provider metadata.
+          type: string
+          examples:
+            - fapi2-redirect
+        purpose:
+          description: Purpose for which the customer authorized the release of the data.
+          $ref: '#/components/schemas/Purpose'
+        recipient:
+          description: Data recipient to which the authorization was given, as authenticated by the data provider.
+          $ref: '#/components/schemas/Institution'
+          examples:
+            - name: Bank B AG
+              bic: BANKCHZYXXX
+              lei: 529900T8BM49AURSDO55
+    Id:
+      title: Shared identifier
+      description: Technical identifier of a resource, assigned by the provider.
+      type: string
+      maxLength: 256
+      pattern: ^[A-Za-z0-9](([A-Za-z0-9._]|-){0,254}[A-Za-z0-9]){0,1}$
+      examples:
+        - c-7f3a9b2e
+    Provenance:
+      title: Provenance
+      description: |
+        Origin and verification of a set of personal data at the data provider. The data recipient uses it to decide whether it can rely on the data
+        or has to verify them again.
+      type: object
+      required:
+        - collectedAt
+        - source
+      properties:
+        collectedAt:
+          description: ISO 8601 timestamp of when the data provider collected the data.
+          type: string
+          format: date-time
+          examples:
+            - '2024-03-15T09:45:00Z'
+        source:
+          description: |
+            How the data provider obtained or verified the data: customer_declared (declared by the customer, not verified), document_verified
+            (verified against an identity document or other evidence), register_verified (verified against an official register) or provider_verified
+            (verified by the data provider by other means, e.g. a confirmation code).
+          type: string
+          enum:
+            - customer_declared
+            - document_verified
+            - register_verified
+            - provider_verified
+          examples:
+            - document_verified
+        identificationId:
+          description: Identification whose identity document was used to verify the data, if source is document_verified.
+          $ref: '#/components/schemas/Id'
+        lastVerifiedAt:
+          description: ISO 8601 timestamp of the most recent verification of the data by the data provider.
+          type: string
+          format: date-time
+          examples:
+            - '2025-11-02T14:20:00Z'
+    Identity:
+      title: Identity
+      description: Identity data of the customer.
+      type: object
+      properties:
+        personalData:
+          description: Personal data of the customer as shown on the identity document.
+          type: object
+          required:
+            - dateOfBirth
+            - givenName
+            - lastName
+          properties:
+            dateOfBirth:
+              description: Date of birth in YYYY-MM-DD format.
+              type: string
+              format: date
+              examples:
+                - '1990-01-01'
+            givenName:
+              description: Given name(s) of the person as shown on the identity document.
+              type: string
+              maxLength: 35
+              examples:
+                - Anna
+            lastName:
+              description: Legal surname as shown on identity document.
+              type: string
+              maxLength: 35
+              examples:
+                - Muster
+            civilStatus:
+              description: Civil status of the person.
+              type: string
+              enum:
+                - single
+                - married
+                - divorced
+                - legallyDivorced
+                - separated
+                - stableUnion
+                - widow
+              examples:
+                - married
+            countryOfBirth:
+              description: Country where the person was born, as ISO 3166-1 alpha-2 code.
+              type: string
+              pattern: ^[A-Z]{2}$
+              examples:
+                - CH
+            externalIdentityId:
+              description: External consumer identity provider reference.
+              type: object
+              properties:
+                id:
+                  description: Unique user identifier from the external provider.
+                  type: string
+                  examples:
+                    - '108234567890123456789'
+                provider:
+                  description: External identity provider (e.g. Google, Apple, Samsung).
+                  type: string
+                  examples:
+                    - Apple
+            gender:
+              description: Gender of the person.
+              type: string
+              enum:
+                - male
+                - female
+                - divers
+              examples:
+                - female
+            middleName:
+              description: Middle name(s) of the person as shown on the identity document.
+              type: string
+              maxLength: 35
+              examples:
+                - Maria
+            nationalityList:
+              description: Nationalities as ISO 3166-1 alpha-2 codes. The first entry represents the main nationality.
+              type: array
+              items:
+                type: string
+                pattern: ^[A-Z]{2}$
+                examples:
+                  - CH
+                  - DE
+            placeOfBirth:
+              description: City or municipality of birth.
+              type: string
+              examples:
+                - Winterthur
+            placeOfOrigin:
+              description: Swiss Heimatort/Buergerort. Required for Swiss nationals only.
+              type: string
+              examples:
+                - Glarus
+            title:
+              description: Official title of the person (e.g. PhD, Dr.).
+              type: string
+              maxLength: 35
+              examples:
+                - Dr.
+        provenance:
+          description: Origin and verification of the identity data.
+          $ref: '#/components/schemas/Provenance'
+    AddressEntry:
+      title: Address entry
+      description: Structured postal address based on the ISO 20022 postal address elements.
+      type: object
+      required:
+        - addressType
+        - buildingNumber
+        - country
+        - postCode
+        - streetName
+        - townName
+      properties:
+        addressType:
+          description: Address type identifier (e.g. residential).
+          type: string
+          examples:
+            - residential
+        buildingNumber:
+          description: Number that identifies the position of the building on a street (text to accommodate formats like 12a, 3/4).
+          type: string
+          maxLength: 35
+          examples:
+            - 12a
+        country:
+          description: ISO 3166-1 alpha-2 country code.
           type: string
           pattern: ^[A-Z]{2}$
-          description: ISO 3166-1 alpha-2 country code (e.g. CH, DE, AT). Determines regulatory jurisdiction.
-        serviceType:
+          examples:
+            - CH
+        postCode:
+          description: Postal code added to a postal address to assist the sorting of mail.
           type: string
-          description: Type of banking service being onboarded (e.g. account_opening, card_application).
-    InitializationResponse:
-      allOf:
-        - $ref: '#/components/schemas/InitializationRequest'
-        - type: object
-          required:
-            - processId
-            - timestamp
-          properties:
-            processId:
-              type: string
-              description: Immutable unique identifier for the onboarding process. Correlation ID across all steps.
-            timestamp:
-              type: string
-              format: date-time
-              description: ISO 8601 timestamp when the onboarding session was created.
-    Error:
+          maxLength: 35
+          examples:
+            - '8001'
+        streetName:
+          description: Name of the street or thoroughfare.
+          type: string
+          maxLength: 35
+          examples:
+            - Bahnhofstrasse
+        townName:
+          description: Name of the town or city.
+          type: string
+          maxLength: 35
+          examples:
+            - Zürich
+        countrySubDivision:
+          description: Subdivision of a country such as canton (CH), federal state (DE), region, or county.
+          type: string
+          maxLength: 35
+          examples:
+            - ZH
+        validFrom:
+          description: Date from which the customer has resided at this address (YYYY-MM-DD).
+          type: string
+          format: date
+          examples:
+            - '2019-04-01'
+        validTo:
+          description: Date until which the customer resided here. Empty means current address.
+          type: string
+          format: date
+          examples:
+            - '2024-03-31'
+    AddressData:
+      title: Address data
+      description: Residential and correspondence address of the customer.
       type: object
       properties:
-        code:
-          type: string
-        message:
-          type: string
-    ProductSelection:
+        correspondenceAddress:
+          description: Address for physical mail. Defaults to residentialAddress if not provided.
+          allOf:
+            - $ref: '#/components/schemas/AddressEntry'
+        provenance:
+          description: Origin and verification of the address data.
+          $ref: '#/components/schemas/Provenance'
+        residentialAddress:
+          description: Primary domicile address required for KYC and tax residency determination.
+          allOf:
+            - $ref: '#/components/schemas/AddressEntry'
+    Contact:
+      title: Contact
+      description: Contact details and preferred communication channel of the customer.
       type: object
-      required:
-        - accountType
-        - productPackage
-        - status
       properties:
-        accountType:
+        emailAddress:
+          description: Email address for e-banking login and digital correspondence.
+          type: string
+          format: email
+          examples:
+            - anna.muster@example.ch
+        mobileNumber:
+          description: Mobile number in E.164 format. Primary OTP and push notification channel.
+          type: string
+          examples:
+            - '+41791234567'
+        phoneNumber:
+          description: Landline in E.164 format (e.g. +41441234567).
+          type: string
+          examples:
+            - '+41441234567'
+        preferredChannel:
+          description: Customer's preferred communication channel.
           type: string
           enum:
-            - private
-            - savings
-            - youth
-            - business
-          description: Primary account category.
-        productPackage:
-          type: string
-          enum:
-            - standard
-            - student
-            - youth
-            - premium
-            - business
-          description: Product tier within the selected account type.
-        additionalProducts:
-          type: array
-          items:
-            type: string
-          description: Optional add-on product catalog IDs (e.g. credit cards, e-banking modules).
-        selectedProducts:
+            - email
+            - sms
+            - phone
+            - app
+          examples:
+            - app
+        provenance:
+          description: Origin and verification of the contact data.
+          $ref: '#/components/schemas/Provenance'
+        verificationStatus:
+          description: Verification state of the contact details.
           type: object
           properties:
-            monthlyFee:
-              type: number
-              description: Recurring monthly fee for the selected product combination.
-            currency:
+            emailVerified:
+              description: Whether the email has been verified via confirmation link or code.
+              type: boolean
+              examples:
+                - true
+            lastVerification:
+              description: ISO 8601 timestamp of the most recent successful verification.
               type: string
-              pattern: ^[A-Z]{3}$
-              description: ISO 4217 currency code (e.g. CHF, EUR, USD).
-        status:
-          type: string
-          enum:
-            - productsSelected
-            - pending
-          description: Current state of the product selection step.
-    Consent:
+              format: date-time
+              examples:
+                - '2024-03-15T09:41:27Z'
+            phoneVerified:
+              description: Whether the phone number has been verified via OTP or callback.
+              type: boolean
+              examples:
+                - true
+    Customer:
+      title: Customer
+      description: |
+        Natural person with a relationship to the data provider, with identity data and, if the authorization covers the data categories address and
+        contact, address and contact data.
       type: object
       required:
-        - consentId
-        - dataCategories
-        - purposes
-        - grantedScopes
-        - status
-        - grantedAt
-        - expiresAt
+        - customerId
+        - identity
       properties:
-        consentId:
-          type: string
-          format: uuid
-          description: Unique identifier for this consent grant.
-        dataCategories:
-          type: array
-          items:
-            type: string
-            enum:
-              - initialization
-              - productSelection
-              - selfDeclaration
-              - basicData
-              - financialProfile
-              - identification
-              - backgroundChecks
-              - contracts
-              - signature
-          description: Personal data categories the customer has authorized for collection.
-        purposes:
-          type: array
-          items:
-            type: string
+        customerId:
           description: |
-            Specific purposes for data use, each with a legal basis under GDPR/DSG. Examples: account_opening, kyc_verification, credit_assessment, marketing, regulatory_reporting.
-        grantedScopes:
-          type: array
-          items:
-            type: string
-          description: OAuth 2.1 scopes granted to the consuming application (e.g. read:account, write:profile).
-        status:
+            Identifier of the customer at the data provider. Opaque to the data recipient and only valid together with an authorization that covers the
+            customer.
+          $ref: '#/components/schemas/Id'
+          readOnly: true
+        identity:
+          $ref: '#/components/schemas/Identity'
+        address:
+          $ref: '#/components/schemas/AddressData'
+        contact:
+          $ref: '#/components/schemas/Contact'
+    Amount:
+      title: Shared amount
+      description: Amount of money, transmitted as string to avoid rounding errors of floating point numbers.
+      type: string
+      pattern: ^[0-9]{1,12}([.][0-9]{1,5})?$
+      examples:
+        - '5.00'
+    FinancialProfile:
+      title: Financial profile
+      description: Financial situation, employment, education and financial knowledge of the customer (MiFID II / KYC extended data).
+      type: object
+      properties:
+        education:
+          description: Education background of the customer.
+          type: object
+          properties:
+            fieldOfStudy:
+              description: Field of study of the highest completed education.
+              type: string
+              examples:
+                - Economics
+            highestDegree:
+              description: Highest completed education level (e.g. Bachelor, Master, PhD, Apprenticeship).
+              type: string
+              examples:
+                - Master
+            institution:
+              description: Institution at which the highest degree was obtained.
+              type: string
+              examples:
+                - University of Zurich
+        employment:
+          description: Current employment situation of the customer.
+          type: object
+          properties:
+            employer:
+              description: Name of current employer.
+              type: string
+              examples:
+                - Muster AG
+            employmentType:
+              description: Type of the current employment relationship.
+              type: string
+              enum:
+                - permanent
+                - temporary
+                - self-employed
+                - retired
+                - student
+              examples:
+                - permanent
+            industry:
+              description: Industry sector (e.g. finance, technology, healthcare, public_sector).
+              type: string
+              examples:
+                - finance
+            profession:
+              description: Current job title or professional role.
+              type: string
+              examples:
+                - Software Engineer
+            yearsWithEmployer:
+              description: Years with current employer. Positive factor in credit assessments.
+              type: number
+              examples:
+                - 4
+        financialKnowledge:
+          description: Self-assessed financial knowledge for the MiFID II suitability assessment.
+          type: object
+          properties:
+            investmentExperience:
+              description: Self-assessed investment experience level. Required under MiFID II.
+              type: string
+              enum:
+                - none
+                - basic
+                - intermediate
+                - advanced
+              examples:
+                - intermediate
+            investmentHorizon:
+              description: Intended investment timeframe for MiFID II suitability assessment.
+              type: string
+              enum:
+                - short-term
+                - medium-term
+                - long-term
+              examples:
+                - long-term
+            riskTolerance:
+              description: Self-assessed investment risk willingness. Required under MiFID II.
+              type: string
+              enum:
+                - low
+                - moderate
+                - high
+              examples:
+                - moderate
+        income:
+          description: Income of the customer.
+          type: object
+          properties:
+            annualGrossIncome:
+              description: Annual gross income before taxes. Either annualGrossIncome or incomeRange must be provided.
+              $ref: '#/components/schemas/Amount'
+            currency:
+              description: ISO 4217 currency code. Required when annualGrossIncome is provided.
+              type: string
+              pattern: ^[A-Z]{3}$
+              examples:
+                - CHF
+            incomeRange:
+              description: Bracketed range for annual gross income when exact amount is not provided.
+              type: string
+              examples:
+                - 100000-150000
+            incomeType:
+              description: Primary source of the income.
+              type: string
+              enum:
+                - employment
+                - business
+                - investment
+                - pension
+                - other
+              examples:
+                - employment
+            lastUpdated:
+              description: ISO 8601 timestamp of the most recent update of the income data.
+              type: string
+              format: date-time
+              examples:
+                - '2024-03-15T10:12:00Z'
+        provenance:
+          description: Origin and verification of the financial profile.
+          $ref: '#/components/schemas/Provenance'
+        totalAssets:
+          description: Total net worth of the customer.
+          type: object
+          properties:
+            amount:
+              description: Total net worth. Either amount or assetRange must be provided.
+              $ref: '#/components/schemas/Amount'
+            assetRange:
+              description: Bracketed range (e.g. 200000-500000) when exact amount is not provided.
+              type: string
+              examples:
+                - 200000-500000
+            currency:
+              description: ISO 4217 currency code. Required when amount is provided.
+              type: string
+              pattern: ^[A-Z]{3}$
+              examples:
+                - CHF
+            lastUpdated:
+              description: ISO 8601 timestamp of the most recent update of the asset data.
+              type: string
+              format: date-time
+              examples:
+                - '2024-03-15T10:12:00Z'
+    Identification:
+      title: Identification
+      description: Result of an identity verification of the customer (KYC) performed by or on behalf of the data provider.
+      type: object
+      required:
+        - documentAvailable
+        - documentData
+        - identificationId
+        - identificationMethod
+        - referenceNumber
+        - verificationDate
+        - verificationLevel
+      properties:
+        documentAvailable:
+          description: Whether the data provider can release a copy of the identity document via the document sub-resource of this identification.
+          type: boolean
+          examples:
+            - true
+        documentData:
+          description: Data of the identity document used for the verification.
+          type: object
+          required:
+            - documentNumber
+            - documentType
+            - expiryDate
+          properties:
+            documentNumber:
+              description: Number of the identity document.
+              type: string
+              examples:
+                - X1234567
+            documentType:
+              description: Type of the identity document.
+              type: string
+              enum:
+                - passport
+                - id
+                - residence_permit
+              examples:
+                - passport
+            expiryDate:
+              description: Expiry date of the identity document. The document was not expired at the time of verification.
+              type: string
+              format: date
+              examples:
+                - '2031-06-30'
+            issueDate:
+              description: Date on which the identity document was issued.
+              type: string
+              format: date
+              examples:
+                - '2021-07-01'
+            issuePlace:
+              description: Place where the identity document was issued.
+              type: string
+              examples:
+                - Zürich
+            issuingAuthority:
+              description: Authority that issued the identity document.
+              type: string
+              examples:
+                - Migrationsamt des Kantons Zürich
+            mrz:
+              description: Machine Readable Zone data in ICAO 9303 format.
+              type: string
+              examples:
+                - P<CHEMUSTER<<ANNA<<<<<<<<<<<<<<<<<<<<<<<<<<<X1234567<2CHE9001019F3106305<<<<<<<<<<<<<<04
+            nfcData:
+              description: Data read from the NFC chip of the identity document.
+              type: object
+              properties:
+                biometricDataHash:
+                  description: Cryptographic hash of biometric data stored on the NFC chip.
+                  type: string
+                  examples:
+                    - 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+                chipAuthenticationStatus:
+                  description: Result of the chip authentication.
+                  type: string
+                  enum:
+                    - verified
+                    - failed
+                  examples:
+                    - verified
+                chipVerified:
+                  description: Whether the NFC chip was successfully read and its signature validated.
+                  type: boolean
+                  examples:
+                    - true
+                securityFeaturesVerified:
+                  description: Count of NFC chip security features successfully verified.
+                  type: number
+                  examples:
+                    - 3
+        identificationId:
+          description: Unique identifier of the identification, assigned by the provider.
+          $ref: '#/components/schemas/Id'
+          readOnly: true
+        identificationMethod:
+          description: Method used to verify the customer's identity.
           type: string
           enum:
-            - active
-            - revoked
-            - expired
-          description: Lifecycle state of the consent.
-        grantedAt:
+            - VideoIdent
+            - EID
+            - PostIdent
+            - BankIdent
+            - AutoIdent
+          examples:
+            - VideoIdent
+        referenceNumber:
+          description: Unique reference for this identification session.
+          type: string
+          examples:
+            - IDV-2024-0042871
+        verificationDate:
+          description: ISO 8601 timestamp of when verification was completed.
           type: string
           format: date-time
-          description: ISO 8601 timestamp of when consent was granted.
-        expiresAt:
+          examples:
+            - '2024-03-15T10:48:03Z'
+        verificationLevel:
+          description: |
+            Achieved eIDAS trust level. The data recipient uses it to decide for which of its products and signature types (e.g. QES requires QEAA)
+            the identification is sufficient.
           type: string
-          format: date-time
-          description: ISO 8601 timestamp after which the consent is no longer valid.
+          enum:
+            - QEAA
+            - EAA
+            - self-declared
+          examples:
+            - QEAA
+        biometricVerification:
+          description: Results of the biometric verification.
+          type: object
+          properties:
+            documentAuthenticityScore:
+              description: Document authenticity confidence based on visual security features.
+              type: number
+              minimum: 0
+              maximum: 1
+              examples:
+                - 0.97
+            faceMatchScore:
+              description: Face-to-document match confidence. Minimum threshold typically 0.85.
+              type: number
+              minimum: 0
+              maximum: 1
+              examples:
+                - 0.93
+            livenessScore:
+              description: Liveness detection confidence score. Minimum threshold typically 0.9.
+              type: number
+              minimum: 0
+              maximum: 1
+              examples:
+                - 0.98
+            securityFeaturesChecked:
+              description: Total number of security features inspected.
+              type: number
+              examples:
+                - 8
+            securityFeaturesVerified:
+              description: Number of security features that passed verification.
+              type: number
+              examples:
+                - 8
+        performedBy:
+          description: Identification service provider that performed the identification on behalf of the data provider, if any.
+          type: string
+          examples:
+            - Example Ident AG
     SelfDeclaration:
+      title: Self declaration
+      description: Self declaration of the customer on beneficial ownership, tax residency and source of funds (FATCA / CRS / AML).
       type: object
       required:
         - economicBeneficiary
+        - fatcaDeclaration
+        - nationalityList
+        - sourceOfFunds
+        - taxComplianceDeclaration
         - taxDomicile
         - usTaxLiability
-        - fatcaDeclaration
-        - sourceOfFunds
-        - nationalities
-        - taxComplianceDeclaration
       properties:
         economicBeneficiary:
-          type: boolean
           description: Whether the customer is the economic beneficiary (acting on their own behalf).
-        taxDomicile:
-          type: string
-          pattern: ^[A-Z]{2}$
-          description: ISO 3166-1 alpha-2 country code of primary tax residency.
-        usTaxLiability:
           type: boolean
-          description: Whether the customer has a US tax obligation triggering FATCA reporting.
+          examples:
+            - true
         fatcaDeclaration:
+          description: FATCA declaration of the customer.
           type: object
           required:
-            - status
             - confirmed
+            - status
           properties:
+            confirmed:
+              description: Whether the customer has explicitly confirmed their FATCA status.
+              type: boolean
+              examples:
+                - true
             status:
+              description: Customer's FATCA classification.
               type: string
               enum:
                 - non_us_person
                 - us_person
                 - recalcitrant
-              description: Customer's FATCA classification.
-            confirmed:
-              type: boolean
-              description: Whether the customer has explicitly confirmed their FATCA status.
-        tin:
-          type: string
-          description: Tax Identification Number for the declared tax domicile (e.g. AHV/AVS for CH).
+              examples:
+                - non_us_person
+        nationalityList:
+          description: All nationalities held by the customer as ISO 3166-1 alpha-2 codes. The first entry represents the main nationality.
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Z]{2}$
+            examples:
+              - CH
+              - DE
         sourceOfFunds:
+          description: Primary origin of funds for AML risk assessment per FINMA guidelines.
           type: string
           enum:
             - employment
@@ -438,743 +1333,288 @@ components:
             - gift
             - real_estate
             - other
-          description: Primary origin of funds for AML risk assessment per FINMA guidelines.
-        nationalities:
-          type: array
-          items:
-            type: string
-            pattern: ^[A-Z]{2}$
-          description: All nationalities held by the customer as ISO 3166-1 alpha-2 codes.
+          examples:
+            - employment
         taxComplianceDeclaration:
+          description: Declaration of the customer on compliance with applicable tax laws.
           type: object
           required:
             - confirmed
             - declarationDate
           properties:
             confirmed:
-              type: boolean
               description: Whether the customer has confirmed compliance with all applicable tax laws.
+              type: boolean
+              examples:
+                - true
             declarationDate:
+              description: ISO 8601 timestamp of when the declaration was confirmed.
               type: string
               format: date-time
-              description: ISO 8601 timestamp of when the declaration was confirmed.
-    Identity:
-      type: object
-      properties:
-        personalData:
-          type: object
-          required:
-            - firstName
-            - lastName
-            - dateOfBirth
-          properties:
-            title:
-              type: string
-              description: Form of address or salutation (e.g. Herr, Frau, Dr.).
-            firstName:
-              type: string
-              description: Legal first name(s) as shown on identity document.
-            lastName:
-              type: string
-              description: Legal surname as shown on identity document.
-            gender:
-              type: string
-              enum:
-                - male
-                - female
-                - other
-            dateOfBirth:
-              type: string
-              format: date
-              description: Date of birth in YYYY-MM-DD format.
-            placeOfBirth:
-              type: string
-              description: City or municipality of birth.
-            placeOfOrigin:
-              type: string
-              description: Swiss Heimatort/Buergerort. Required for Swiss nationals only.
-            nationality:
-              type: array
-              items:
-                type: string
-                pattern: ^[A-Z]{2}$
-              description: List of nationalities as ISO 3166-1 alpha-2 codes.
-            maritalStatus:
-              type: string
-              enum:
-                - single
-                - married
-                - divorced
-                - widowed
-                - registered_partnership
-                - separated
-            externalIdentityId:
-              type: object
-              properties:
-                provider:
-                  type: string
-                  description: External identity provider (e.g. Google, Apple, Samsung).
-                id:
-                  type: string
-                  description: Unique user identifier from the external provider.
-    AddressEntry:
-      type: object
-      required:
-        - addressType
-        - street
-        - houseNumber
-        - postalCode
-        - city
-        - country
-      properties:
-        addressType:
-          type: string
-          description: Address type identifier (e.g. residential).
-        street:
-          type: string
-        houseNumber:
-          type: string
-          description: House/building number (text to accommodate formats like 12a, 3/4).
-        postalCode:
-          type: string
-        city:
-          type: string
-        country:
+              examples:
+                - '2024-03-15T09:38:00Z'
+        taxDomicile:
+          description: ISO 3166-1 alpha-2 country code of primary tax residency.
           type: string
           pattern: ^[A-Z]{2}$
-          description: ISO 3166-1 alpha-2 country code.
-        canton:
-          type: string
-          description: Canton (CH), federal state (DE), or region. Two-letter canton code for Swiss addresses.
-        validFrom:
-          type: string
-          format: date
-          description: Date from which the customer has resided at this address (YYYY-MM-DD).
-        validTo:
-          type: string
-          format: date
-          description: Date until which the customer resided here. Empty means current address.
-    AddressData:
-      type: object
-      properties:
-        residentialAddress:
-          allOf:
-            - $ref: '#/components/schemas/AddressEntry'
-          description: Primary domicile address required for KYC and tax residency determination.
-        correspondenceAddress:
-          allOf:
-            - $ref: '#/components/schemas/AddressEntry'
-          description: Address for physical mail. Defaults to residentialAddress if not provided.
-    Contact:
-      type: object
-      properties:
-        phoneNumber:
-          type: string
-          description: Landline in E.164 format (e.g. +41441234567).
-        mobileNumber:
-          type: string
-          description: Mobile number in E.164 format. Primary OTP and push notification channel.
-        emailAddress:
-          type: string
-          format: email
-          description: Email address for e-banking login and digital correspondence.
-        preferredChannel:
-          type: string
-          enum:
-            - email
-            - sms
-            - phone
-            - app
-          description: Customer's preferred communication channel.
-        verificationStatus:
-          type: object
-          properties:
-            phoneVerified:
-              type: boolean
-              description: Whether the phone number has been verified via OTP or callback.
-            emailVerified:
-              type: boolean
-              description: Whether the email has been verified via confirmation link or code.
-            lastVerification:
-              type: string
-              format: date-time
-              description: ISO 8601 timestamp of the most recent successful verification.
-    BaseData:
-      type: object
-      properties:
-        identity:
-          $ref: '#/components/schemas/Identity'
-        address:
-          $ref: '#/components/schemas/AddressData'
-        contact:
-          $ref: '#/components/schemas/Contact'
-    FinancialProfile:
-      type: object
-      properties:
-        totalAssets:
-          type: object
-          properties:
-            amount:
-              type: number
-              description: Total net worth as a numeric value. Either amount or assetRange must be provided.
-            currency:
-              type: string
-              pattern: ^[A-Z]{3}$
-              description: ISO 4217 currency code. Required when amount is provided.
-            assetRange:
-              type: string
-              description: Bracketed range (e.g. 200000-500000) when exact amount is not provided.
-            lastUpdated:
-              type: string
-              format: date-time
-        income:
-          type: object
-          properties:
-            annualGrossIncome:
-              type: number
-              description: Annual gross income before taxes. Either amount or incomeRange must be provided.
-            currency:
-              type: string
-              pattern: ^[A-Z]{3}$
-            incomeRange:
-              type: string
-              description: Bracketed range for annual gross income when exact amount is not provided.
-            incomeType:
-              type: string
-              enum:
-                - employment
-                - business
-                - investment
-                - pension
-                - other
-            lastUpdated:
-              type: string
-              format: date-time
-        employment:
-          type: object
-          properties:
-            profession:
-              type: string
-              description: Current job title or professional role.
-            employer:
-              type: string
-              description: Name of current employer.
-            employmentType:
-              type: string
-              enum:
-                - permanent
-                - temporary
-                - self-employed
-                - retired
-                - student
-            yearsWithEmployer:
-              type: number
-              description: Years with current employer. Positive factor in credit assessments.
-            industry:
-              type: string
-              description: Industry sector (e.g. finance, technology, healthcare, public_sector).
-        education:
-          type: object
-          properties:
-            highestDegree:
-              type: string
-              description: Highest completed education level (e.g. Bachelor, Master, PhD, Apprenticeship).
-            fieldOfStudy:
-              type: string
-            institution:
-              type: string
-        financialKnowledge:
-          type: object
-          properties:
-            investmentExperience:
-              type: string
-              enum:
-                - none
-                - basic
-                - intermediate
-                - advanced
-              description: Self-assessed investment experience level. Required under MiFID II.
-            riskTolerance:
-              type: string
-              enum:
-                - low
-                - moderate
-                - high
-              description: Self-assessed investment risk willingness. Required under MiFID II.
-            investmentHorizon:
-              type: string
-              enum:
-                - short-term
-                - medium-term
-                - long-term
-              description: Intended investment timeframe for MiFID II suitability assessment.
-    Identification:
-      type: object
-      required:
-        - identificationMethod
-        - referenceNumber
-        - verificationDate
-        - documentData
-        - verificationLevel
-      properties:
-        identificationMethod:
-          type: string
-          enum:
-            - VideoIdent
-            - EID
-            - PostIdent
-            - BankIdent
-            - AutoIdent
-          description: Method used to verify the customer's identity.
-        referenceNumber:
-          type: string
-          description: Unique reference for this identification session.
-        verificationDate:
-          type: string
-          format: date-time
-          description: ISO 8601 timestamp of when verification was completed.
-        documentData:
-          type: object
-          required:
-            - documentType
-            - documentNumber
-            - expiryDate
-          properties:
-            documentType:
-              type: string
-              enum:
-                - passport
-                - id
-                - residence_permit
-            documentNumber:
-              type: string
-            issuingAuthority:
-              type: string
-            issueDate:
-              type: string
-              format: date
-            issuePlace:
-              type: string
-            expiryDate:
-              type: string
-              format: date
-              description: Document must not be expired at time of verification.
-            mrz:
-              type: string
-              description: Machine Readable Zone data in ICAO 9303 format.
-            nfcData:
-              type: object
-              properties:
-                chipVerified:
-                  type: boolean
-                  description: Whether the NFC chip was successfully read and its signature validated.
-                biometricDataHash:
-                  type: string
-                  description: Cryptographic hash of biometric data stored on the NFC chip.
-                securityFeaturesVerified:
-                  type: number
-                  description: Count of NFC chip security features successfully verified.
-                chipAuthenticationStatus:
-                  type: string
-                  enum:
-                    - verified
-                    - failed
-        verificationLevel:
-          type: string
-          enum:
-            - QEAA
-            - EAA
-            - self-declared
-          description: Achieved eIDAS trust level. Determines available products and signature types.
-        biometricVerification:
-          type: object
-          properties:
-            livenessScore:
-              type: number
-              minimum: 0
-              maximum: 1
-              description: Liveness detection confidence score. Minimum threshold typically 0.9.
-            faceMatchScore:
-              type: number
-              minimum: 0
-              maximum: 1
-              description: Face-to-document match confidence. Minimum threshold typically 0.85.
-            documentAuthenticityScore:
-              type: number
-              minimum: 0
-              maximum: 1
-              description: Document authenticity confidence based on visual security features.
-            securityFeaturesChecked:
-              type: number
-              description: Total number of security features inspected.
-            securityFeaturesVerified:
-              type: number
-              description: Number of security features that passed verification.
-        auditTrail:
-          type: object
-          properties:
-            videoReference:
-              type: string
-              description: URL/reference to the recorded identification session video.
-            documentScanReference:
-              type: string
-              description: URL/reference to scanned identity document images.
-            timestamp:
-              type: string
-              format: date-time
-            originator:
-              type: string
-              description: Agent ID (VideoIdent) or system identifier (automated methods).
-    BackgroundChecks:
-      type: object
-      properties:
-        checksCompleted:
-          type: object
-          properties:
-            sanctionCheck:
-              type: string
-              enum:
-                - passed
-                - failed
-                - pending
-              description: Screening against UN, EU, OFAC, SECO sanctions lists.
-            pepCheck:
-              type: string
-              enum:
-                - passed
-                - failed
-                - pending
-              description: Screening against Politically Exposed Persons databases.
-            crimeCheck:
-              type: string
-              enum:
-                - passed
-                - failed
-                - pending
-              description: Criminal background screening result.
-            creditCheck:
-              type: string
-              enum:
-                - passed
-                - failed
-                - pending
-              description: Creditworthiness assessment via CRIF, ZEK or equivalent.
-            adverseMediaCheck:
-              type: string
-              enum:
-                - passed
-                - failed
-                - pending
-              description: Screening of news and media for negative customer coverage.
-        pepDetails:
-          type: object
-          properties:
-            pepStatus:
-              type: string
-              enum:
-                - 'no'
-                - 'yes'
-            pepCategory:
-              type: string
-              enum:
-                - head_of_state
-                - minister
-                - parliament_member
-                - senior_military
-                - judicial_official
-                - central_bank_governor
-                - state_enterprise_executive
-                - family_member
-                - close_associate
-            lastChecked:
-              type: string
-              format: date-time
-              description: Timestamp of most recent PEP screening. Must be refreshed periodically.
-        amlRiskClass:
-          type: string
-          enum:
-            - low
-            - medium
-            - high
-          description: AML risk classification derived from all check results and profile factors.
-        riskAssessment:
-          type: object
-          properties:
-            overallRisk:
-              type: string
-              enum:
-                - low
-                - medium
-                - high
-            riskScore:
-              type: number
-              minimum: 0
-              maximum: 100
-              description: Numeric risk score where 0 is lowest and 100 is highest risk.
-            riskFactors:
-              type: array
-              items:
-                type: string
-                enum:
-                  - high_risk_country
-                  - cash_intensive_business
-                  - complex_ownership
-                  - pep_related
-            lastAssessment:
-              type: string
-              format: date-time
-        complianceStatus:
-          type: string
-          enum:
-            - approved
-            - rejected
-            - pending
-            - manual_review
-          description: Final compliance decision. Only approved allows continuation.
-    ContractItem:
-      type: object
-      required:
-        - contractType
-        - contractId
-        - version
-        - accepted
-        - acceptanceTimestamp
-      properties:
-        contractType:
-          type: string
-          enum:
-            - termsAndConditions
-            - dataSharingAgreement
-            - baseContract
-            - productAgreement
-        contractId:
-          type: string
-          description: Unique identifier for this contract document instance.
-        version:
-          type: string
-          description: Version number of the contract (e.g. 2.1, 3.0).
-        accepted:
+          examples:
+            - CH
+        usTaxLiability:
+          description: Whether the customer has a US tax obligation triggering FATCA reporting.
           type: boolean
-          description: Must be true for all required contracts before proceeding to signature.
-        acceptanceTimestamp:
+          examples:
+            - false
+        provenance:
+          description: Origin and verification of the self declaration.
+          $ref: '#/components/schemas/Provenance'
+        tin:
+          description: Tax Identification Number for the declared tax domicile (e.g. AHV/AVS for CH).
           type: string
-          format: date-time
-          description: ISO 8601 timestamp of when the customer accepted this contract.
-        productId:
-          type: string
-          description: Product catalog ID this contract applies to (relevant for productAgreement only).
-    ContractAcceptance:
+          examples:
+            - 756.1234.5678.97
+    CustomerDossier:
+      title: Customer dossier
+      description: |
+        All data of a customer covered by the authorization, as a consistent snapshot. Parts whose data category is not covered by the authorization
+        are omitted.
       type: object
       required:
-        - contracts
+        - asOf
+        - authorization
+        - customer
+        - provider
+        - unavailableDataCategories
       properties:
-        contracts:
+        asOf:
+          description: ISO 8601 timestamp of the snapshot.
+          type: string
+          format: date-time
+          examples:
+            - '2026-12-01T10:16:30Z'
+        authorization:
+          description: Authorization under which the data provider released the dossier.
+          $ref: '#/components/schemas/AuthorizationContext'
+        customer:
+          description: Identity data of the customer and, if covered by the authorization, address and contact data.
+          $ref: '#/components/schemas/Customer'
+        provider:
+          description: The data provider that released the dossier.
+          $ref: '#/components/schemas/Institution'
+        unavailableDataCategories:
+          description: Data categories covered by the authorization for which the data provider holds no data.
           type: array
           items:
-            $ref: '#/components/schemas/ContractItem'
-        termsAccepted:
-          type: boolean
-          deprecated: true
-          description: |
-            Deprecated. Legacy field replaced by the contracts array. Retained for backward compatibility.
-        contractType:
-          type: string
-          deprecated: true
-          description: Deprecated. Legacy field replaced by the contracts array.
-        contractVersion:
-          type: string
-          deprecated: true
-          description: Deprecated. Legacy field replaced by the contracts array.
-    SignedContract:
-      type: object
-      required:
-        - contractType
-        - version
-        - signatureTimestamp
-        - signatureId
-      properties:
-        contractType:
-          type: string
-          description: Type of signed contract matching contractAcceptance step.
-        version:
-          type: string
-          description: Version of the signed contract, must match the accepted version.
-        signatureTimestamp:
-          type: string
-          format: date-time
-          description: Must be equal to or later than the corresponding acceptanceTimestamp.
-        signatureId:
-          type: string
-          description: Unique signature identifier for certificate retrieval and integrity verification.
-    Signature:
-      type: object
-      required:
-        - signatureType
-        - signatureStatus
-        - legallyBinding
-        - mfaCompleted
-      properties:
-        signatureType:
-          type: string
-          enum:
-            - QES
-            - AES
-            - SES
-          description: eIDAS signature level. QES requires QEAA-level identification.
-        signatureStatus:
-          type: string
-          enum:
-            - completed
-            - pending
-            - failed
-          description: Only completed allows the process to proceed to finalization.
-        signedContracts:
-          type: array
-          items:
-            $ref: '#/components/schemas/SignedContract'
-        signatureData:
-          type: object
-          properties:
-            certificate:
-              type: string
-              description: X.509 digital certificate (PEM or Base64-encoded DER). For QES, must be from a qualified TSP.
-            timestamp:
-              type: string
-              format: date-time
-              description: Timestamp from a trusted timestamping authority (TSA) providing non-repudiation.
-            deviceInfo:
-              type: string
-              description: Device type, OS, browser, and app version used for signing (audit and fraud detection).
-        legallyBinding:
-          type: boolean
-          description: Whether the signature is legally binding based on type and applicable jurisdiction.
-        mfaCompleted:
-          type: boolean
-          description: Whether MFA was completed during signing. Required for QES and AES.
-    AuditEntry:
-      type: object
-      required:
-        - step
-        - action
-        - originator
-        - timestamp
-        - result
-      properties:
-        step:
-          type: string
-          description: Onboarding step in which this action occurred.
-        action:
-          type: string
-          description: Machine-readable action identifier (e.g. consent_granted, contract_signed).
-        originator:
-          type: string
-          enum:
-            - user
-            - system
-            - partner
-          description: Entity that performed the action.
-        timestamp:
-          type: string
-          format: date-time
-        ipAddress:
-          type: string
-          description: IP address from which the action was initiated.
-        deviceFingerprint:
-          type: string
-          description: Hash representing the device used. Used for fraud detection.
-        result:
-          type: string
-          enum:
-            - success
-            - failure
-            - pending
-    ProcessMetadata:
-      type: object
-      properties:
-        processId:
-          type: string
-          description: End-to-end correlation ID matching initialization.processId.
-        processTimestamps:
-          type: object
-          properties:
-            initialized:
-              type: string
-              format: date-time
-            productSelected:
-              type: string
-              format: date-time
-            selfDeclared:
-              type: string
-              format: date-time
-            basicDataCompleted:
-              type: string
-              format: date-time
-            financialProfileCompleted:
-              type: string
-              format: date-time
-            identified:
-              type: string
-              format: date-time
-            backgroundChecksCompleted:
-              type: string
-              format: date-time
-            contractsAccepted:
-              type: string
-              format: date-time
-            signed:
-              type: string
-              format: date-time
-            finalized:
-              type: string
-              format: date-time
-        auditTrail:
-          type: array
-          items:
-            $ref: '#/components/schemas/AuditEntry'
-        systemIntegration:
-          type: object
-          properties:
-            coreBankingId:
-              type: string
-              description: Unique customer ID in core banking system (T24, Avaloq, Finnova, etc.).
-            accountNumber:
-              type: string
-              description: Assigned IBAN in ISO 13616 format (e.g. CH93 0076 2011 6238 5295 7).
-            cardIssuanceStatus:
-              type: string
-              description: Card issuance status (e.g. not_requested, requested, in_production, shipped, activated).
-            documentArchiveReference:
-              type: string
-              description: Reference ID or URL to archived onboarding documents in DMS.
-        lastUpdate:
-          type: string
-          format: date-time
-          description: ISO 8601 timestamp of the most recent metadata update.
-        status:
-          type: string
-          enum:
-            - in_progress
-            - completed
-            - failed
-          description: Overall onboarding process status. completed and failed are terminal states.
+            $ref: '#/components/schemas/DataCategory'
+        financialProfile:
+          description: Financial profile of the customer, if covered by the authorization.
+          $ref: '#/components/schemas/FinancialProfile'
+        identification:
+          description: Most recent identification of the customer, if covered by the authorization.
+          $ref: '#/components/schemas/Identification'
+        selfDeclaration:
+          description: Self declaration of the customer, if covered by the authorization.
+          $ref: '#/components/schemas/SelfDeclaration'
   responses:
     standard400:
-      description: Invalid request payload
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: |
+        Bad Request - The format of the request was invalid.
+
+        Examples:
+        - InvalidPayload:
+        type: /problems/INVALID_PAYLOAD
+        title: Payload does not comply with API specification
+        detail: Malformed JSON
+        instance: path/to/corresponding/resource
+
+        - InvalidParameter:
+        type: /problems/INVALID_PAYLOAD
+        title: Invalid parameter values have been detected
+        detail: The field country must be an ISO 3166-1 alpha-2 country code
+        instance: path/to/corresponding/resource
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/CommonErrorResponse'
+    standard500:
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: |
+        Internal Server Error - The server encountered an unexpected condition that prevented it from fulfilling the request.
+
+        Examples:
+        - TechnicalServerError:
+        type: /problems/TECHNICAL_ERROR
+        title: Technical error on server side
+        detail: Processing yielded a technical error
+        instance: path/to/corresponding/resource
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/CommonErrorResponse'
+    standard503:
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: Service Unavailable - The server is currently unable to handle the request due to a temporary overload or scheduled maintenance.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/CommonErrorResponse'
+    standard401:
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: |
+        Unauthorized - The request provides no valid credentials of the data recipient. Which credentials are expected is defined by the authorization
+        profile of the data provider.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/CommonErrorResponse'
+    standard403:
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: |
+        Forbidden - The data recipient is authenticated, but the data provider does not release the requested data. The problem types are the same
+        for every authorization profile, so that a data recipient can handle them without knowing the mechanism of the data provider.
+
+        Examples:
+        - RecipientNotAccepted:
+        type: /problems/RECIPIENT_NOT_ACCEPTED
+        title: The data recipient is not accepted
+        detail: The data provider has no trust relationship with the data recipient
+        instance: path/to/corresponding/resource
+
+        - AuthorizationExpired:
+        type: /problems/AUTHORIZATION_EXPIRED
+        title: The authorization of the customer has expired
+        detail: The authorization expired on 2026-12-31T23:59:59Z
+        instance: path/to/corresponding/resource
+
+        - AuthorizationRevoked:
+        type: /problems/AUTHORIZATION_REVOKED
+        title: The authorization of the customer has been revoked
+        detail: The customer revoked the authorization at the data provider
+        instance: path/to/corresponding/resource
+
+        - DataCategoryNotAuthorized:
+        type: /problems/DATA_CATEGORY_NOT_AUTHORIZED
+        title: The authorization does not cover the requested data
+        detail: The authorization does not cover the data category financialProfile
+        instance: path/to/corresponding/resource
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/CommonErrorResponse'
     standard404:
-      description: Process not found
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/Content-Language'
+        X-Correlation-ID:
+          $ref: '#/components/headers/X-Correlation-ID'
+      description: |
+        Not Found - The endpoint does not exist, or the requested resource does not exist or is not covered by the authorization. The data provider
+        does not distinguish these cases, so that the existence of a customer relationship is not revealed.
+
+        Examples:
+        - ResourceNotFound:
+        type: /problems/RESOURCE_NOT_FOUND
+        title: Resource not found
+        detail: No customer covered by the authorization exists for the given customerId
+        instance: path/to/corresponding/resource
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: '#/components/schemas/CommonErrorResponse'
   parameters:
-    process_id:
-      name: processId
-      in: path
+    correlation:
+      in: header
+      name: X-Correlation-ID
+      description: Unique ID (defined by the caller) which will be reflected back in the response.
       required: true
-      description: Unique onboarding process identifier assigned at initialization.
       schema:
         type: string
+        examples:
+          - f058ebd6-02f7-4d3f-942e-904344e8cde5
+    customer_id:
+      in: path
+      name: customerId
+      description: ID of the customer.
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    cursor:
+      in: query
+      name: cursor
+      description: Optional parameter for pagination. Use the X-Next-Cursor header of the previous response to retrieve the next set of results.
+      required: false
+      schema:
+        type: string
+        examples:
+          - cursorIDxyz
+    limit:
+      in: query
+      name: limit
+      description: |
+        Optional parameter for pagination, specifying the number of items to return. The actual maximum limit can be defined by the provider.
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        examples:
+          - 25
+        default: 25
+    identification_id:
+      in: path
+      name: identificationId
+      description: ID of the identification.
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+  headers:
+    X-Correlation-ID:
+      description: Client defined ID from request to correlates HTTP requests between a client and server.
+      schema:
+        type: string
+        examples:
+          - f058ebd6-02f7-4d3f-942e-904344e8cde5
+    Content-Language:
+      description: Response language - always en.
+      schema:
+        type: string
+        examples:
+          - en
+    X-Next-Cursor:
+      description: |
+        An opaque string value used for pagination. Include this value in the cursor parameter of the subsequent request to fetch the next page of
+        results. An empty string indicates that there are no more results.
+      required: true
+      schema:
+        type: string
+        examples:
+          - nextCursorIDxyz
+  securitySchemes:
+    CustomerAuthorization:
+      type: http
+      scheme: bearer
+      description: |
+        Placeholder for the authorization mechanism defined by the authorization profile of the data provider. It stands for the credentials of the
+        data recipient together with the authorization of the customer. The roles of a security requirement name the data categories the
+        authorization must cover. An authorization profile replaces this scheme with the concrete one (e.g. OAuth 2.0 with scopes named after the
+        data categories) by means of an OpenAPI Overlay.

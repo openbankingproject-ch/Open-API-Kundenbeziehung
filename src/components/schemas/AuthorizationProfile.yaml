@@ -1,0 +1,33 @@
+title: Authorization profile
+description: |
+  Mechanism a data recipient uses to obtain an authorization of the customer and to authenticate its requests to the data provider. The profile
+  is defined and documented by the data provider or by a scheme the data provider takes part in.
+type: object
+required:
+  - documentationUrl
+  - profileId
+properties:
+  documentationUrl:
+    description: URL of the documentation of the profile, covering all items of the profile requirements of this specification.
+    type: string
+    format: uri
+    examples:
+      - https://developer.provider.example/profiles/fapi2-redirect
+  profileId:
+    description: Identifier of the profile, unique at the data provider.
+    type: string
+    pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+    examples:
+      - fapi2-redirect
+  metadataUrl:
+    description: URL of machine-readable metadata of the profile, e.g. OAuth 2.0 authorization server metadata (RFC 8414).
+    type: string
+    format: uri
+    examples:
+      - https://auth.provider.example/.well-known/oauth-authorization-server
+  overlayUrl:
+    description: URL of the OpenAPI Overlay that turns this specification into the concrete API description of the profile.
+    type: string
+    format: uri
+    examples:
+      - https://developer.provider.example/profiles/fapi2-redirect.overlay.yaml

@@ -1,0 +1,34 @@
+title: Provider metadata
+description: Public information a data recipient needs before it requests data from the data provider.
+type: object
+required:
+  - authorizationProfiles
+  - dataCategories
+  - provider
+  - purposes
+  - specificationVersion
+properties:
+  authorizationProfiles:
+    description: Authorization profiles the data provider supports. A data recipient uses one of them to obtain an authorization of the customer.
+    type: array
+    items:
+      $ref: ./AuthorizationProfile.yaml
+    minItems: 1
+  dataCategories:
+    description: Data categories the data provider can release.
+    type: array
+    items:
+      $ref: ./DataCategory.yaml
+  provider:
+    description: The data provider.
+    $ref: ./Institution.yaml
+  purposes:
+    description: Purposes for which the data provider accepts authorizations.
+    type: array
+    items:
+      $ref: ./Purpose.yaml
+  specificationVersion:
+    description: Version of this specification the data provider implements.
+    type: string
+    examples:
+      - 3.0.0

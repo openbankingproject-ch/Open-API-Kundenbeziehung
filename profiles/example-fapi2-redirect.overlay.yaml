@@ -1,0 +1,54 @@
+# Non-normative example of an authorization profile (see profiles/README.md).
+# Turns the Customer Relationship API into the concrete API description of the fictitious data provider Bank A.
+overlay: 1.0.0
+info:
+  title: Authorization profile fapi2-redirect of Bank A
+  version: 1.0.0
+extends: ../onboardingAPI.yaml
+actions:
+  - target: $.info
+    description: Names the concrete API description.
+    update:
+      title: Customer Relationship API (Bank A, profile fapi2-redirect)
+  - target: $.servers[0].variables.providerHost
+    description: Sets the host of the data provider.
+    update:
+      default: api.bank-a.example
+  - target: $.components.securitySchemes.CustomerAuthorization
+    description: Removes the placeholder security scheme of the specification.
+    remove: true
+  - target: $.components.securitySchemes
+    description: |
+      Inserts the concrete security schemes. The OAuth scopes are named after the data categories, so the security requirements of the operations
+      remain valid unchanged.
+    update:
+      CustomerAuthorization:
+        type: oauth2
+        description: |
+          OAuth 2.0 authorization code flow according to the FAPI 2.0 Security Profile. The data recipient starts the flow with a pushed
+          authorization request (RFC 9126) using PKCE and private_key_jwt client authentication. The purpose is passed as authorization_details
+          (RFC 9396) of type customer_data_sharing. The customer authenticates with strong authentication in the e-banking of Bank A and approves
+          the data recipient, the purpose and the data categories. Access tokens are bound to the client certificate of the data recipient
+          (RFC 8705) and expire after 15 minutes; the authorization itself is valid for at most 90 days and can be revoked by the customer in the
+          e-banking. authorizationReference in the authorization context is the grant ID of the authorization server.
+        flows:
+          authorizationCode:
+            authorizationUrl: https://auth.bank-a.example/authorize
+            tokenUrl: https://auth.bank-a.example/token
+            scopes:
+              identity: Release the identity data of the customer.
+              address: Release the address data of the customer.
+              contact: Release the contact data of the customer.
+              selfDeclaration: Release the self declaration of the customer.
+              financialProfile: Release the financial profile of the customer.
+              identification: Release the identifications of the customer.
+              identificationDocument: Release the copy of the identity document of the customer.
+      RecipientCertificate:
+        type: mutualTLS
+        description: |
+          The data recipient authenticates with a qualified website authentication certificate (QWAC) registered with Bank A. Bank A returns
+          RECIPIENT_NOT_ACCEPTED if the certificate does not belong to an accepted data recipient.
+  - target: $.paths.*.*.security[*]
+    description: Requires the client certificate of the data recipient on every protected operation in addition to the access token.
+    update:
+      RecipientCertificate: []

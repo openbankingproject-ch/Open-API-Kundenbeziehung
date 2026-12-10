@@ -1,0 +1,24 @@
+title: Institution
+description: Financial institution that takes part in the data sharing, as data provider or as data recipient.
+type: object
+required:
+  - name
+properties:
+  name:
+    description: Legal name of the institution.
+    type: string
+    maxLength: 140
+    examples:
+      - Bank A AG
+  bic:
+    description: Business Identifier Code (ISO 9362) of the institution.
+    type: string
+    pattern: ^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$
+    examples:
+      - BANKCHZZXXX
+  lei:
+    description: Legal Entity Identifier (ISO 17442) of the institution.
+    type: string
+    pattern: ^[A-Z0-9]{18}[0-9]{2}$
+    examples:
+      - 5299000J2N45DDNE4Y28
